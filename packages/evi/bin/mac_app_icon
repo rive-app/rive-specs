@@ -1,0 +1,57 @@
+#!/usr/bin/env swift
+// Renders a square PNG into Apple's macOS app icon template so a bare
+// executable's Dock tile matches bundled apps: the artwork scaled into the
+// 824pt rounded shape centered on a 1024pt canvas, clipped by the
+// continuous-curve 185pt corner radius, over the template's drop shadow
+// (black at 30%, 12pt down, 24pt blur). macOS never masks a process icon
+// itself, so the shape has to be in the artwork.
+//
+// Run by hand when the artwork changes and check the output in with the
+// app; it is not a build step. The app returns the bytes from
+// evi::App::iconPng().
+//
+//   bin/mac_app_icon <square.png> <icon.png>
+import AppKit
+import QuartzCore
+
+let args = CommandLine.arguments
+guard args.count == 3, let source = NSImage(contentsOfFile: args[1]) else {
+    FileHandle.standardError.write("usage: mac_app_icon <square.png> <icon.png>\n".data(using: .utf8)!)
+    exit(1)
+}
+let canvas = 1024.0, shape = 824.0, radius = 185.0
+let inset = (canvas - shape) / 2
+
+let artwork = CALayer()
+artwork.contents = source.cgImage(forProposedRect: nil, context: nil, hints: nil)
+artwork.contentsGravity = .resizeAspectFill
+artwork.cornerRadius = radius
+artwork.cornerCurve = .continuous
+artwork.masksToBounds = true
+
+// The shadow sits on a wrapper: the artwork layer clips to its bounds,
+// which would clip its own shadow away.
+let shadow = CALayer()
+shadow.frame = CGRect(x: inset, y: inset, width: shape, height: shape)
+shadow.shadowColor = NSColor.black.cgColor
+shadow.shadowOpacity = 0.3
+shadow.shadowOffset = CGSize(width: 0, height: -12)
+shadow.shadowRadius = 12 // Core Animation's radius is half the template's blur.
+shadow.shadowPath = CGPath(roundedRect: shadow.bounds, cornerWidth: radius,
+                           cornerHeight: radius, transform: nil)
+artwork.frame = shadow.bounds
+shadow.addSublayer(artwork)
+
+let root = CALayer()
+root.frame = CGRect(x: 0, y: 0, width: canvas, height: canvas)
+root.addSublayer(shadow)
+
+let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(canvas),
+    pixelsHigh: Int(canvas), bitsPerSample: 8, samplesPerPixel: 4,
+    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+    bytesPerRow: 0, bitsPerPixel: 0)!
+let ctx = NSGraphicsContext(bitmapImageRep: rep)!
+root.render(in: ctx.cgContext)
+try! rep.representation(using: .png, properties: [:])!
+    .write(to: URL(fileURLWithPath: args[2]))
+print("wrote \(args[2])")

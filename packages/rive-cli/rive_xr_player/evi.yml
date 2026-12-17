@@ -1,0 +1,5 @@
+title: RiveXR
+id: app.rive.rive_xr_player
+version: 1.0.0
+# The player with a headset's views: OpenXR on Android.
+openxr: true

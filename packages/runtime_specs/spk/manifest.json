@@ -1,0 +1,21 @@
+{
+    "format_version": "2.0",
+    "pkg_id": "app.rive.xr",
+    "display_names": {
+        "en_US": "Rive XR"
+    },
+    "pkg_build_version": "0.1.0",
+    "privilege_level": "generic",
+    "type": "openxr",
+    "permissions": [
+        "FOUND_TRACKERS",
+        "INTERNET"
+    ],
+    "min_os_version": "1.0.0",
+    "target_sdk_version": "1.0.0",
+    "target_ndk_version": "1.0.0",
+    "capabilities": [
+        "display"
+    ],
+    "debug": true
+}

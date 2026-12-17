@@ -1,0 +1,898 @@
+#!/bin/bash
+set -e
+unameOut="$(uname -s)"
+case "${unameOut}" in
+Linux*)
+    machine=linux
+    export TARGET=linux
+    ;;
+Darwin*)
+    machine=macosx
+    export TARGET=macosx
+    export NUMBER_OF_PROCESSORS=$(($(sysctl -n hw.physicalcpu) + 1))
+    ;;
+MINGW*)
+    machine=windows
+    export TARGET=windows
+    ;;
+*) machine="unhandled:${unameOut}" ;;
+esac
+
+export EVI_DIR=$(
+    cd "$(dirname "$BASH_SOURCE")"
+    cd -P "$(dirname "$(readlink "$BASH_SOURCE" || echo .)")"
+    pwd
+)
+EVI_DIR="$EVI_DIR/.."
+export APP_DIR=$PWD
+export APP_NAME="${APP_DIR##*/}"
+
+if [[ ! -f "$APP_DIR/evi.yml" ]]; then
+    echo "Not an evi app, missing evi.yml."
+    exit 1
+fi
+
+RELEASE=
+CONFIG=debug
+BUILD_RIVE_ARGS=
+RUN=
+VERBOSE=
+TOOL=
+BUILDER=ninja
+for var in "$@"; do
+    if [[ $var = "clean" ]]; then
+        BUILD_RIVE_ARGS="clean $BUILD_RIVE_ARGS"
+    fi
+    if [[ $var = "run" ]]; then
+        RUN=run
+    fi
+    if [[ $var = "test" ]]; then
+        RUN=test
+    fi
+    # Build without a device to install on: an APK on Android, an App Store
+    # .ipa on iOS.
+    if [[ $var = "package" ]]; then
+        RUN=package
+    fi
+    # Android only: build an .aab for Google Play.
+    if [[ $var = "bundle" ]]; then
+        RUN=bundle
+    fi
+    if [[ $var = "xcode" ]]; then
+        RUN=xcode
+    fi
+    if [[ $var = "release" ]]; then
+        BUILD_RIVE_ARGS="release $BUILD_RIVE_ARGS"
+        CONFIG=release
+    fi
+    if [[ $var = "wasm" ]]; then
+        TARGET=wasm
+        BUILD_RIVE_ARGS="wasm $BUILD_RIVE_ARGS"
+    fi
+    if [[ $var = "ios" ]]; then
+        TARGET=ios
+        BUILD_RIVE_ARGS="ios universal $BUILD_RIVE_ARGS"
+    fi
+    if [[ $var = "simulator" ]]; then
+        TARGET=iossim
+        BUILD_RIVE_ARGS="iossim universal $BUILD_RIVE_ARGS"
+    fi
+    if [[ $var = "android" ]]; then
+        TARGET=android
+        BUILD_RIVE_ARGS="android arm64 $BUILD_RIVE_ARGS"
+    fi
+    if [[ $var = "verbose" ]]; then
+        VERBOSE=true
+    fi
+    if [[ $var = "lldb" ]]; then
+        TOOL=lldb
+    fi
+    # `--asset=<host-path>` stages a file or directory into the app's bundle
+    # (iOS / Android / web). Repeatable. Directories are copied recursively
+    # preserving their top-level name so `FontResource("fonts/inter.ttf")`
+    # style declarations keep resolving. `--riv=<host-path>` is sugar that
+    # also remembers the basename so rive_runner gets launched with
+    # `--riv=<basename>`.
+    if [[ $var == --asset=* ]]; then
+        EVI_ASSETS+=("${var#--asset=}")
+        continue
+    fi
+    if [[ $var == --riv=* ]]; then
+        EVI_RIV_PATH="${var#--riv=}"
+        EVI_ASSETS+=("$EVI_RIV_PATH")
+        continue
+    fi
+    # App flags, forwarded to the binary on every target rather than to
+    # premake. `--arg=<flag>` is the escape hatch for anything else.
+    if [[ $var == --host=* || $var == --port=* ]]; then
+        EVI_FORWARDED_ARGS+=("$var")
+        continue
+    fi
+    if [[ $var == --arg=* ]]; then
+        EVI_FORWARDED_ARGS+=("${var#--arg=}")
+        continue
+    fi
+    # Pass-through for any --with_* or --option=value flag (vulkan, etc.)
+    if [[ $var == --* ]]; then
+        BUILD_RIVE_ARGS="$var $BUILD_RIVE_ARGS"
+    fi
+    if [[ $var = "compdb" ]]; then
+        BUILD_RIVE_ARGS="compdb $BUILD_RIVE_ARGS"
+        BUILDER=
+    fi
+done
+
+for asset in "${EVI_ASSETS[@]}"; do
+    if [[ ! -e "$asset" ]]; then
+        echo "evi: --asset=$asset does not exist"
+        exit 1
+    fi
+done
+if [[ -n "$EVI_RIV_PATH" ]]; then
+    EVI_RIV_BASENAME=$(basename "$EVI_RIV_PATH")
+fi
+
+# Copy each --asset= entry into the given staging directory. Directories
+# land as themselves (`--asset=./fonts` → `<staging>/fonts/...`); files
+# land flat at the staging root.
+stage_assets() {
+    local dst="$1"
+    for asset in "${EVI_ASSETS[@]}"; do
+        if [[ -d "$asset" ]]; then
+            cp -R "$asset" "$dst/"
+        else
+            cp -f "$asset" "$dst/"
+        fi
+    done
+}
+
+# install dependencies
+pushd $EVI_DIR
+mkdir -p dependencies
+export DEPENDENCIES=$EVI_DIR/dependencies
+# Install XcodeGen only when targeting iOS (not needed for plain macOS builds).
+if [[ $machine = "macosx" && $TARGET = "ios" ]] || [[ $machine = "macosx" && $TARGET = "iossim" ]]; then
+    # A prebuilt kit ships the binary without its sources.
+    if [[ ! -x "dependencies/bin/xcodegen" ]]; then
+        pushd dependencies
+        git clone --depth 1 --branch 2.42.0 https://github.com/yonaskolb/XcodeGen.git
+        cd XcodeGen
+        make install PREFIX=$DEPENDENCIES
+        popd
+    fi
+    export XCODEGEN=$DEPENDENCIES/bin/xcodegen
+fi
+if [[ ! -f "dependencies/bin/yq" ]]; then
+    mkdir -p dependencies/bin
+    pushd dependencies/bin
+    echo Downloading yq
+    if [[ $machine = "macosx" ]]; then
+        if [[ ${LOCAL_ARCH:-$(uname -m)} == "arm64" ]]; then
+            YQ_BINARY=yq_darwin_arm64
+        else
+            YQ_BINARY=yq_darwin_amd64
+        fi
+    elif [[ $machine = "windows" ]]; then
+        YQ_BINARY=yq_windows_amd64.exe
+    elif [[ $(uname -m) == "aarch64" ]]; then
+        YQ_BINARY=yq_linux_arm64
+    else
+        YQ_BINARY=yq_linux_amd64
+    fi
+    curl "https://github.com/mikefarah/yq/releases/download/v4.34.1/$YQ_BINARY" -L -o yq
+    chmod +x yq
+    popd
+fi
+# bundletool turns an Android app's files into the .aab Google Play takes.
+if [[ $TARGET = "android" && $RUN = "bundle" && ! -f "dependencies/bin/bundletool.jar" ]]; then
+    mkdir -p dependencies/bin
+    echo Downloading bundletool
+    curl "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar" -L -o dependencies/bin/bundletool.jar
+fi
+# sokol is no longer a dependency — removed in the evi cross-platform rewrite.
+
+upper() {
+    echo "$(tr '[:lower:]' '[:upper:]' <<<${1:0:1})${1:1}"
+}
+
+pushd() {
+    if [[ ! -z "${VERBOSE}" ]]; then
+        command pushd "$@"
+    else
+        command pushd "$@" >/dev/null
+    fi
+}
+
+popd() {
+    if [[ ! -z "${VERBOSE}" ]]; then
+        command popd "$@"
+    else
+        command popd "$@" >/dev/null
+    fi
+}
+
+export YQ=$EVI_DIR/dependencies/bin/yq
+popd
+
+app_executable=$($YQ '.executable // ""' "$APP_DIR/evi.yml")
+if [[ -n "$app_executable" ]]; then
+    [[ "$app_executable" =~ ^[a-zA-Z][a-zA-Z0-9_-]*$ ]] || { echo 'Invalid evi.yml executable'; exit 1; }
+    export APP_NAME="$app_executable"
+fi
+# Set in the environment to ship the app under another identity.
+export EVI_APP_ID=${EVI_APP_ID:-$($YQ '.id' $APP_DIR/evi.yml)}
+export EVI_APP_VERSION=${EVI_APP_VERSION:-$($YQ '.version' $APP_DIR/evi.yml)}
+export EVI_APP_TITLE=${EVI_APP_TITLE:-$($YQ '.title' $APP_DIR/evi.yml)}
+
+# The build number stores compare: Android's versionCode, iOS's
+# CFBundleVersion. Each upload must be higher than the last, so release
+# tooling sets it (a CI run number, say). Unset, nothing changes: Android keeps
+# whatever the manifest says and iOS uses EVI_APP_VERSION.
+if [[ -n "${EVI_APP_BUILD:-}" ]] && ! [[ "$EVI_APP_BUILD" =~ ^[1-9][0-9]{0,9}$ && "$EVI_APP_BUILD" -le 2100000000 ]]; then
+    echo "EVI_APP_BUILD must be a positive integer up to 2100000000, got '$EVI_APP_BUILD'."
+    exit 1
+fi
+export EVI_BUNDLE_VERSION=${EVI_APP_BUILD:-$EVI_APP_VERSION}
+
+# An app names its script VM in evi.yml; a --scripting_vm flag still wins.
+EVI_APP_SCRIPTING=$($YQ '.scripting // ""' $APP_DIR/evi.yml)
+if [[ -n "$EVI_APP_SCRIPTING" && $BUILD_RIVE_ARGS != *--scripting_vm=* ]]; then
+    BUILD_RIVE_ARGS="--scripting_vm=$EVI_APP_SCRIPTING $BUILD_RIVE_ARGS"
+fi
+# Tools apps, such as editors, build the runtime with its tools.
+EVI_APP_TOOLS=$($YQ '.tools // false' $APP_DIR/evi.yml)
+if [[ $EVI_APP_TOOLS == true && $BUILD_RIVE_ARGS != *--with_rive_tools* ]]; then
+    BUILD_RIVE_ARGS="--with_rive_tools $BUILD_RIVE_ARGS"
+fi
+
+# Signing and staging run from inside out/, so paths relative to here must be
+# absolute.
+for key in EVI_ANDROID_KEYSTORE EVI_ASC_KEY_PATH EVI_IOS_PROVISIONING_PROFILE EVI_IOS_ICON EVI_IOS_PLIST EVI_IOS_APP_FILES; do
+    if [[ -n "${!key:-}" ]]; then
+        export $key="$(realpath "${!key}")"
+    fi
+done
+
+# used by macos and ios xcode config builders
+export EVI_LINKER_FLAGS="-l$APP_NAME -levi -lrive_pls_renderer -lrive_decoders -lrive -lrive_harfbuzz -lrive_sheenbidi -lrive_yoga -lminiaudio -lluau_vm -llibwebp -llibpng -llibjpeg -lzlib"
+# The Xcode target compiles main_ios.mm itself, so it needs the scripting
+# VM defines the libraries were built with: the wasm VM changes class
+# layouts, and links wamr.
+EVI_SCRIPTING_DEFINES=WITH_RIVE_SCRIPTING_LUAU
+if [[ $BUILD_RIVE_ARGS == *--scripting_vm=both* ]]; then
+    EVI_SCRIPTING_DEFINES="WITH_RIVE_SCRIPTING_LUAU WITH_RIVE_SCRIPTING_WASM"
+    EVI_LINKER_FLAGS="$EVI_LINKER_FLAGS -lwamr"
+elif [[ $BUILD_RIVE_ARGS == *--scripting_vm=wasm* ]]; then
+    EVI_SCRIPTING_DEFINES=WITH_RIVE_SCRIPTING_WASM
+    EVI_LINKER_FLAGS="${EVI_LINKER_FLAGS/ -lluau_vm/} -lwamr"
+fi
+export EVI_SCRIPTING_DEFINES
+
+# An Android app carries both ARM ABIs. EVI_ANDROID_ARCHS names one alone, as
+# for a preview on one device.
+if [[ $TARGET == "android" ]]; then
+    ANDROID_ARCHS=${EVI_ANDROID_ARCHS:-arm64 arm}
+    # A compilation database describes one build.
+    if [[ -z $BUILDER ]]; then
+        ANDROID_ARCHS=arm64
+    fi
+fi
+
+# With no argument, the first Android architecture built.
+out_dir() {
+    if [[ $TARGET == "wasm" ]]; then
+        echo "out/wasm_$CONFIG"
+    elif [[ $TARGET == "android" ]]; then
+        echo "out/android_${1:-${ANDROID_ARCHS%% *}}_$CONFIG"
+    else
+        echo "out/$CONFIG"
+    fi
+}
+
+out_binary() {
+    if [[ $TARGET == "wasm" ]]; then
+        echo $(out_dir)/$APP_NAME.wasm
+    elif [[ $TARGET == "android" ]]; then
+        echo $(out_dir)/lib$APP_NAME.so
+    else
+        echo $(out_dir)/$APP_NAME
+    fi
+}
+
+sha256() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum "$1"
+    else
+        shasum -a 256 "$1"
+    fi | cut -d' ' -f1
+}
+
+# A desktop tools app carries our wamrc, which the runtime's tier ladder runs
+# to compile scripts to native code. RIVE_WAMRC names a local build instead,
+# else it is the one a CLI release published, checked against its digest.
+WAMRC_VERSION=1.9.2
+bundle_wamrc() {
+    local name=wamrc
+    if [[ $TARGET == windows ]]; then
+        name=wamrc.exe
+    fi
+    local wamrc=${RIVE_WAMRC:-}
+    if [[ -z $wamrc ]]; then
+        local published digest
+        if [[ $TARGET == macosx && ${LOCAL_ARCH:-$(uname -m)} == arm64 ]]; then
+            published=wamrc-darwin-arm64
+            digest=d4b9c1bf39ce512e99b83c0157b7987f67a3d19eb892547c6711b9f9689b0eb0
+        elif [[ $TARGET == windows ]]; then
+            published=wamrc-windows-x64.exe
+            digest=334076aabe7a65c3ebefe4d783f60431421444aac58058bda34ac0405139ef32
+        else
+            echo "evi: no wamrc is published for this host, so set RIVE_WAMRC to bundle one"
+            return
+        fi
+        wamrc=$EVI_DIR/dependencies/wamrc_$WAMRC_VERSION/$published
+        if [[ ! -f $wamrc ]]; then
+            echo Downloading wamrc
+            mkdir -p "$(dirname "$wamrc")"
+            curl -fL "https://releases.rive.app/cli/v$WAMRC_VERSION/$published" -o "$wamrc.part"
+            if [[ $(sha256 "$wamrc.part") != $digest ]]; then
+                rm -f "$wamrc.part"
+                echo "evi: the downloaded wamrc failed its checksum"
+                exit 1
+            fi
+            chmod +x "$wamrc.part"
+            mv "$wamrc.part" "$wamrc"
+        fi
+    fi
+    cmp -s "$wamrc" "$(out_dir)/$name" || cp -f "$wamrc" "$(out_dir)/$name"
+}
+
+# An Android app that bundles a .riv runs its scripts compiled when a rive
+# CLI and its wamrc are at hand: several times faster than interpreted. The
+# CLI is RIVE_CLI, else the one built beside us, else the one on the PATH.
+bundle_android_aot() {
+    local out="$1"
+    local cli=${RIVE_CLI:-}
+    for built in "$EVI_DIR/../rive-cli/out/release/rive" "$EVI_DIR/../rive-cli/out/debug/rive"; do
+        [[ -z $cli && -x $built ]] && cli=$built
+    done
+    [[ -z $cli ]] && cli=$(command -v rive || true)
+    if [[ -z $cli ]] || ! "$cli" aot "$EVI_RIV_PATH" --android --out="$out" ||
+        ! ls "$out"/*.aot >/dev/null 2>&1; then
+        echo "evi: the scripts in $EVI_RIV_BASENAME will run interpreted (no rive CLI with a wamrc, see RIVE_WAMRC)"
+    fi
+}
+
+# An app whose evi.yml says `openxr: true` builds against Khronos's OpenXR
+# loader for Android and ships it. Their package has the headers too.
+OPENXR_VERSION=1.1.65
+OPENXR_DIGEST=a298c326085b09181c85235fb04d37510939bd30938ed4322c093c09780e8643
+fetch_openxr() {
+    if [[ $TARGET != android || $($YQ '.openxr // false' "$APP_DIR/evi.yml") != true ]]; then
+        return
+    fi
+    local dir=$EVI_DIR/dependencies/openxr_$OPENXR_VERSION
+    if [[ ! -f $dir/jni/arm64-v8a/libopenxr_loader.so || ! -f $dir/prefab/modules/headers/include/openxr/openxr.h ]]; then
+        echo Downloading the OpenXR loader
+        mkdir -p "$dir"
+        curl -fL "https://repo1.maven.org/maven2/org/khronos/openxr/openxr_loader_for_android/$OPENXR_VERSION/openxr_loader_for_android-$OPENXR_VERSION.aar" -o "$dir/loader.aar.part"
+        if [[ $(sha256 "$dir/loader.aar.part") != $OPENXR_DIGEST ]]; then
+            rm -f "$dir/loader.aar.part"
+            echo "evi: the downloaded OpenXR loader failed its checksum"
+            exit 1
+        fi
+        unzip -q -o "$dir/loader.aar.part" -d "$dir"
+        rm -f "$dir/loader.aar.part"
+    fi
+    export EVI_OPENXR=$dir
+}
+
+# Finds all the code signing identities.
+function find_signing_identity_names() {
+    security find-identity -p codesigning -v | grep -o '".*"' | tr -d '"'
+}
+
+function first_signing_identity() {
+    if [[ ! -z "${EVI_IOS_SIGNING_IDENTITY}" ]]; then
+        echo $EVI_IOS_SIGNING_IDENTITY
+    else
+        find_signing_identity_names 2>&1 | grep -o '(.*)' | tr -d '()' | head -n 1
+    fi
+}
+
+RUNTIME_BUILD=$EVI_DIR/../runtime/build
+
+export PREMAKE_PATH="$RUNTIME_BUILD":$PREMAKE_PATH
+# Set when the libraries already sit in the out dir, built elsewhere, as in
+# the iOS player kit a released rive-cli fetches.
+fetch_openxr
+if [[ -z "${EVI_PREBUILT:-}" ]]; then
+    for arch in ${ANDROID_ARCHS:-arm64}; do
+        $RUNTIME_BUILD/build_rive.sh $BUILDER --file="$EVI_DIR/premake5.lua" --with_rive_scripting ${BUILD_RIVE_ARGS/android arm64/android $arch}
+    done
+fi
+
+if [[ -z $BUILDER ]]; then
+    exit 0
+fi
+
+# Post-build size print for targets with a single binary. iOS/iossim go
+# through xcodebuild separately, so skip those.
+if [[ $TARGET != "ios" && $TARGET != "iossim" ]]; then
+    du -hs $(out_binary) 2>/dev/null || true
+fi
+if [[ $EVI_APP_TOOLS == true && ($TARGET == macosx || $TARGET == windows || $TARGET == linux) ]]; then
+    bundle_wamrc
+fi
+
+if [[ $TARGET == "wasm" ]]; then
+    mkdir -p $(out_dir)/web
+    cp $EVI_DIR/web/index.html $(out_dir)/web
+    sed -i '' 's/{APP}/'$APP_NAME'/g' $(out_dir)/web/index.html
+    cp $(out_dir)/$APP_NAME.wasm $(out_dir)/web/$APP_NAME.wasm
+    cp $(out_dir)/$APP_NAME.js $(out_dir)/web/$APP_NAME.js
+    if [[ -f "$(out_dir)/$APP_NAME.worker.js" ]]; then
+        cp $(out_dir)/$APP_NAME.worker.js $(out_dir)/web/$APP_NAME.worker.js
+    fi
+    # Web serves assets over HTTP alongside the wasm. The sync-fopen
+    # loadResourcesSync path doesn't run under Emscripten MEMFS today —
+    # an async FETCH variant is still TODO — but staging here keeps the
+    # layout consistent with iOS/Android for when it lands.
+    WEB_ASSETS="$(out_dir)/web/resources"
+    rm -fR "$WEB_ASSETS"
+    mkdir -p "$WEB_ASSETS"
+    if [[ -d "$APP_DIR/resources" ]]; then
+        cp -R "$APP_DIR/resources"/* "$WEB_ASSETS/" 2>/dev/null || true
+    fi
+    stage_assets "$WEB_ASSETS"
+    if [[ $RUN == "run" ]]; then
+        npx http-server $(out_dir)/web -o -p 0
+    fi
+elif [[ $RUN == "run" || ($RUN == "package" && ($TARGET == "android" || $TARGET == "ios")) ||
+        ($RUN == "bundle" && $TARGET == "android") ]]; then
+    # A simulator app is the device app built for another SDK.
+    if [[ $TARGET = "ios" || $TARGET = "iossim" ]]; then
+        mkdir -p $APP_DIR/out/ios
+        cp -fR $EVI_DIR/ios/* $APP_DIR/out/ios
+        # Stage every bundled file into `assets/`. The spec pulls the whole
+        # directory in as a resources group so new files show up without
+        # spec edits. iOS 26 codesign only breaks on blue-folder
+        # (`type: folder`) references; a default group walks the tree and
+        # preserves subdirectory structure inside the app bundle.
+        ASSETS_DIR="$APP_DIR/out/ios/assets"
+        rm -rf "$ASSETS_DIR"
+        mkdir -p "$ASSETS_DIR"
+        if [[ -d "$APP_DIR/resources" ]]; then
+            cp -R "$APP_DIR/resources"/* "$ASSETS_DIR/" 2>/dev/null || true
+        fi
+        stage_assets "$ASSETS_DIR"
+        # The app's own iOS files from its ios/ folder, if any, then
+        # EVI_IOS_APP_FILES over them: icon (Assets.xcassets), privacy
+        # manifest, App.entitlements, sources compiled into the app target and
+        # extra Info.plist keys.
+        IOS_APP_FILES="$APP_DIR/out/ios/app"
+        IOS_APP_PLIST="$APP_DIR/out/ios/app_Info.plist"
+        rm -rf "$IOS_APP_FILES" "$IOS_APP_PLIST"
+        mkdir -p "$IOS_APP_FILES"
+        export EVI_IOS_APPICON=
+        for dir in "$APP_DIR/ios" "${EVI_IOS_APP_FILES:-}"; do
+            if [[ -n "$dir" && -d "$dir" ]]; then
+                rsync -a --exclude=Info.plist "$dir/" "$IOS_APP_FILES/"
+            fi
+        done
+        for key in ${EVI_IOS_ADD_ENTITLEMENTS:-}; do
+            /usr/libexec/PlistBuddy -c "Delete :$key" \
+                "$IOS_APP_FILES/App.entitlements" >/dev/null 2>&1 || true
+            /usr/libexec/PlistBuddy -c "Add :$key bool true" \
+                "$IOS_APP_FILES/App.entitlements" >/dev/null
+        done
+        export EVI_IOS_ENTITLEMENTS=
+        if [[ -f "$IOS_APP_FILES/App.entitlements" ]]; then
+            EVI_IOS_ENTITLEMENTS=app/App.entitlements
+        fi
+        # A 1024 square PNG replacing the app's own icon.
+        if [[ -n "${EVI_IOS_ICON:-}" ]]; then
+            ICONSET="$IOS_APP_FILES/Assets.xcassets/AppIcon.appiconset"
+            rm -rf "$ICONSET"
+            mkdir -p "$ICONSET"
+            if [[ ! -f "$IOS_APP_FILES/Assets.xcassets/Contents.json" ]]; then
+                echo '{ "info" : { "author" : "xcode", "version" : 1 } }' \
+                    >"$IOS_APP_FILES/Assets.xcassets/Contents.json"
+            fi
+            cp "$EVI_IOS_ICON" "$ICONSET/AppIcon.png"
+            cat >"$ICONSET/Contents.json" <<EOF
+{
+  "images" : [
+    { "filename" : "AppIcon.png", "idiom" : "universal", "platform" : "ios", "size" : "1024x1024" }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}
+EOF
+        fi
+        if [[ -d "$IOS_APP_FILES/Assets.xcassets/AppIcon.appiconset" ]]; then
+            EVI_IOS_APPICON=AppIcon
+        fi
+        # Strongest first, since a merge keeps the keys already there:
+        # EVI_IOS_PLIST, EVI_IOS_APP_FILES' Info.plist, the app's, then evi's.
+        for plist in "${EVI_IOS_PLIST:-}" "${EVI_IOS_APP_FILES:-}/Info.plist" \
+            "$APP_DIR/ios/Info.plist"; do
+            if [[ ! -f "$plist" ]]; then
+                continue
+            fi
+            if [[ -f "$IOS_APP_PLIST" ]]; then
+                /usr/libexec/PlistBuddy -c "Merge $plist" "$IOS_APP_PLIST" >/dev/null
+            else
+                cp "$plist" "$IOS_APP_PLIST"
+            fi
+        done
+        # xcodegen resolves source `path:` entries relative to CWD (not the
+        # spec file), so generate the project from within the spec directory
+        # — otherwise directory-group sources like `rivs/` get skipped.
+        pushd $APP_DIR/out/ios
+        $XCODEGEN generate --spec=ios_project_spec.yml
+        if [[ -f "$IOS_APP_PLIST" ]]; then
+            # Merged this way round so the app's keys win.
+            GENERATED_PLIST="$APP_NAME.xcodeproj/info.plist"
+            MERGED_PLIST="$GENERATED_PLIST.merged"
+            cp "$IOS_APP_PLIST" "$MERGED_PLIST"
+            /usr/libexec/PlistBuddy -c "Merge $GENERATED_PLIST" "$MERGED_PLIST" >/dev/null
+            # An app's launch screen replaces the generated empty one.
+            if /usr/libexec/PlistBuddy -c "Print :UILaunchScreen" "$MERGED_PLIST" >/dev/null 2>&1; then
+                /usr/libexec/PlistBuddy -c "Delete :UILaunchStoryboardName" "$MERGED_PLIST" >/dev/null 2>&1 || true
+            fi
+            mv "$MERGED_PLIST" "$GENERATED_PLIST"
+        fi
+
+        # Prepend --riv=<basename> when the user supplied --riv=<host-path>
+        # so main_ios.mm can resolve it against [NSBundle mainBundle].
+        IOS_APP_ARGS="${EVI_FORWARDED_ARGS[*]}"
+        if [[ -n "$EVI_RIV_BASENAME" && "${EVI_APP_ARGS:-}" != *--riv=* ]]; then
+            IOS_APP_ARGS="--riv=$EVI_RIV_BASENAME $IOS_APP_ARGS"
+        fi
+        # An App Store Connect API key lets automatic signing register app
+        # ids, capabilities and devices with no Apple account in Xcode.
+        ASC_AUTH=()
+        if [[ -n "${EVI_ASC_KEY_PATH:-}" ]]; then
+            ASC_AUTH=(-authenticationKeyPath "$EVI_ASC_KEY_PATH"
+                      -authenticationKeyID "$EVI_ASC_KEY_ID"
+                      -authenticationKeyIssuerID "$EVI_ASC_KEY_ISSUER_ID")
+        fi
+        if [[ $RUN == "xcode" ]]; then
+            open $APP_NAME.xcodeproj
+        elif [[ $RUN == "package" ]]; then
+            # Archive for any iOS device, then export the .ipa App Store
+            # Connect takes. EVI_IOS_PROVISIONING_PROFILE (an App Store
+            # profile) signs it manually, with an Apple Distribution
+            # certificate already in the keychain (CI). Otherwise Xcode signs
+            # it for the team, fetching certificates and profiles as needed;
+            # with no Apple account signed into Xcode, EVI_ASC_KEY_* name an
+            # App Store Connect API key for that. EVI_IOS_UPLOAD sends it to
+            # App Store Connect instead of leaving an .ipa.
+            TEAM="$(first_signing_identity)"
+            DESTINATION=export
+            if [[ -n "${EVI_IOS_UPLOAD:-}" ]]; then
+                DESTINATION=upload
+            fi
+            if [[ -n "${EVI_IOS_PROVISIONING_PROFILE:-}" ]]; then
+                PROFILE_UUID=$(security cms -D -i "$EVI_IOS_PROVISIONING_PROFILE" |
+                    plutil -extract UUID raw -)
+                # Xcode looks profiles up in its own folder.
+                PROFILES_DIR="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+                mkdir -p "$PROFILES_DIR"
+                cp "$EVI_IOS_PROVISIONING_PROFILE" "$PROFILES_DIR/$PROFILE_UUID.mobileprovision"
+                SIGNING=(CODE_SIGN_STYLE=Manual
+                         CODE_SIGN_IDENTITY="Apple Distribution"
+                         PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID")
+                PROVISIONING=()
+                EXPORT_SIGNING="<key>signingStyle</key>
+    <string>manual</string>
+    <key>provisioningProfiles</key>
+    <dict>
+        <key>$EVI_APP_ID</key>
+        <string>$PROFILE_UUID</string>
+    </dict>"
+            else
+                SIGNING=(CODE_SIGN_STYLE=Automatic)
+                PROVISIONING=(-allowProvisioningUpdates "${ASC_AUTH[@]}")
+                EXPORT_SIGNING="<key>signingStyle</key>
+    <string>automatic</string>"
+            fi
+            xcodebuild -project $APP_NAME.xcodeproj \
+                       -scheme $APP_NAME \
+                       -configuration $(upper $CONFIG) \
+                       -sdk iphoneos \
+                       -destination "generic/platform=iOS" \
+                       -archivePath "build/$APP_NAME.xcarchive" \
+                       DEVELOPMENT_TEAM="$TEAM" \
+                       "${SIGNING[@]}" \
+                       "${PROVISIONING[@]}" \
+                       clean archive
+            cat > build/ExportOptions.plist <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>method</key>
+    <string>app-store-connect</string>
+    <key>destination</key>
+    <string>$DESTINATION</string>
+    <key>teamID</key>
+    <string>$TEAM</string>
+    $EXPORT_SIGNING
+</dict>
+</plist>
+EOF
+            xcodebuild -exportArchive \
+                       -archivePath "build/$APP_NAME.xcarchive" \
+                       -exportOptionsPlist build/ExportOptions.plist \
+                       -exportPath build/ipa \
+                       "${PROVISIONING[@]}"
+            if [[ $DESTINATION == upload ]]; then
+                echo "Uploaded $EVI_APP_ID build $EVI_BUNDLE_VERSION to App Store Connect"
+            else
+                echo "Built $PWD/build/ipa/$APP_NAME.ipa"
+            fi
+        elif [[ $TARGET = "iossim" ]]; then
+            # EVI_IOS_SIMULATOR names one by UDID; else the booted one. The
+            # simulator runs ad hoc signed apps, so no team is needed.
+            SIMULATOR="${EVI_IOS_SIMULATOR:-booted}"
+            xcodebuild -project $APP_NAME.xcodeproj \
+                       -configuration $(upper $CONFIG) \
+                       -sdk iphonesimulator \
+                       -destination "generic/platform=iOS Simulator" \
+                       CODE_SIGN_IDENTITY=- \
+                       build
+            xcrun simctl install "$SIMULATOR" \
+                "build/$(upper $CONFIG)-iphonesimulator/${APP_NAME}.app"
+            # shellcheck disable=SC2086
+            xcrun simctl launch --terminate-running-process "$SIMULATOR" \
+                  "$EVI_APP_ID" $IOS_APP_ARGS ${EVI_APP_ARGS:-}
+        else
+            # Pick a device paired with this Mac and reachable. EVI_IOS_DEVICE
+            # narrows it by devicectl identifier or a case-insensitive name
+            # substring; `EVI_IOS_DEVICE=iPad` picks the first iPad.
+            DEVICES_JSON=$(mktemp)
+            xcrun devicectl list devices --json-output "$DEVICES_JSON" -q \
+                >/dev/null 2>&1
+            IFS=$'\t' read -r IOS_DEVICE IOS_UDID _ < <($YQ -p json -o tsv \
+                '.result.devices[]
+                 | select(.connectionProperties.pairingState == "paired"
+                     and .connectionProperties.tunnelState != "unavailable")
+                 | [.identifier, .hardwareProperties.udid,
+                    .deviceProperties.name]' "$DEVICES_JSON" |
+                grep -i -- "${EVI_IOS_DEVICE:-}" | head -1) || true
+            rm -f "$DEVICES_JSON"
+            if [[ -z "$IOS_DEVICE" ]]; then
+                echo "No paired iOS device found (EVI_IOS_DEVICE='${EVI_IOS_DEVICE:-}'); see 'xcrun devicectl list devices'"
+                exit 1
+            fi
+            # Building for the device itself, not any iOS device, is what lets
+            # Xcode register a new one with the team's profile.
+            # Xcode 26's codesign --generate-entitlement-der step can fail
+            # on bundles with resources folders. Turn off DER entitlements
+            # for the debug dev-signing flow — not needed for testing.
+            xcodebuild -project $APP_NAME.xcodeproj \
+                       -scheme $APP_NAME \
+                       -configuration $(upper $CONFIG) \
+                       -destination "id=$IOS_UDID" \
+                       CONFIGURATION_BUILD_DIR="$PWD/build/$(upper $CONFIG)-iphoneos" \
+                       DEVELOPMENT_TEAM="$(first_signing_identity)" \
+                       CODE_SIGN_STYLE=Automatic \
+                       CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
+                       -allowProvisioningUpdates \
+                       -allowProvisioningDeviceRegistration \
+                       "${ASC_AUTH[@]}" \
+                       build
+            APP_BUNDLE="build/$(upper $CONFIG)-iphoneos/${APP_NAME}.app"
+            xcrun devicectl device install app --device "$IOS_DEVICE" "$APP_BUNDLE"
+            # EVI_APP_ARGS is a space-separated string ("--headless
+            # --viewport=512x512 --frames=15"); bash arrays don't export to
+            # child processes so we rely on word-splitting here.
+            # --terminate-existing kills any prior instance so repeat runs
+            # don't hit "app already running" noise. After a --headless run
+            # exits via return from main(), iOS auto-relaunches the app in
+            # windowed mode with no args; that relaunch is harmless (no
+            # PNGs are written) but explains the second process appearance.
+            # shellcheck disable=SC2086
+            xcrun devicectl device process launch \
+                  --device "$IOS_DEVICE" \
+                  --terminate-existing \
+                  "$EVI_APP_ID" \
+                  $IOS_APP_ARGS ${EVI_APP_ARGS:-}
+        fi
+        popd
+    elif [[ $TARGET = "android" ]]; then
+        # Package the .so into an APK via aapt2 + zipalign + apksigner.
+        SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}"
+        BUILD_TOOLS=$(ls -1 $SDK_ROOT/build-tools | sort -V | tail -1)
+        BT="$SDK_ROOT/build-tools/$BUILD_TOOLS"
+        PLATFORM_JAR="$SDK_ROOT/platforms/android-$(ls -1 $SDK_ROOT/platforms | sed -n 's/android-//p' | sort -n | tail -1)/android.jar"
+
+        # apksigner + keytool need a JDK. Homebrew's is keg only, and macOS
+        # ships a java stub that fails without one.
+        if ! command -v java >/dev/null 2>&1 || ! java -version >/dev/null 2>&1; then
+            for jdk in "${JAVA_HOME:-}" \
+                /opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home \
+                /opt/homebrew/opt/openjdk@*/libexec/openjdk.jdk/Contents/Home \
+                "/Applications/Android Studio.app/Contents/jbr/Contents/Home"; do
+                if [[ -n "$jdk" && -x "$jdk/bin/java" ]]; then
+                    export JAVA_HOME="$jdk"
+                    export PATH="$JAVA_HOME/bin:$PATH"
+                    break
+                fi
+            done
+            if ! java -version >/dev/null 2>&1; then
+                echo "No java found; install a JDK (brew install openjdk) or Android Studio."
+                exit 1
+            fi
+        fi
+
+        APK_DIR="$APP_DIR/out/android_apk"
+        rm -rf "$APK_DIR"
+        mkdir -p "$APK_DIR/assets"
+        for arch in $ANDROID_ARCHS; do
+            SO="$APP_DIR/$(out_dir $arch)/lib$APP_NAME.so"
+            if [[ ! -f "$SO" ]]; then
+                echo "Missing $SO — android build must produce lib$APP_NAME.so"
+                exit 1
+            fi
+            ABI=arm64-v8a
+            if [[ $arch == "arm" ]]; then
+                ABI=armeabi-v7a
+            fi
+            mkdir -p "$APK_DIR/lib/$ABI"
+            cp "$SO" "$APK_DIR/lib/$ABI/"
+            if [[ -n "${EVI_OPENXR:-}" && -d "$EVI_OPENXR/jni/$ABI" ]]; then
+                cp "$EVI_OPENXR/jni/$ABI/libopenxr_loader.so" "$APK_DIR/lib/$ABI/"
+            fi
+            if [[ -d "${EVI_ANDROID_LIBS:-}/$ABI" ]]; then
+                cp "$EVI_ANDROID_LIBS/$ABI"/*.so "$APK_DIR/lib/$ABI/"
+            fi
+        done
+
+        # Stage bundled files into assets/ (main_android.cpp extracts the
+        # whole tree to internalDataPath at startup so fopen("resources/...")
+        # finds them).
+        if [[ -d "$APP_DIR/resources" ]]; then
+            cp -R "$APP_DIR/resources"/* "$APK_DIR/assets/" 2>/dev/null || true
+        fi
+        stage_assets "$APK_DIR/assets"
+        if [[ -n "$EVI_RIV_PATH" ]]; then
+            bundle_android_aot "$APK_DIR/assets"
+        fi
+
+        # Compile manifest + seal APK. The package and label follow the app's
+        # identity, XML escaped.
+        TITLE_XML=$(printf '%s' "$EVI_APP_TITLE" | sed -e 's/&/\&amp;/g' \
+            -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' \
+            -e 's/[\\&|]/\\&/g')
+        sed -e "s|package=\"[^\"]*\"|package=\"$EVI_APP_ID\"|" \
+            -e "s|android:label=\"[^\"]*\"|android:label=\"$TITLE_XML\"|g" \
+            -e 's|android:hasCode="false"|android:hasCode="true"|' \
+            "$APP_DIR/android/AndroidManifest.xml" > "$APK_DIR/AndroidManifest.xml"
+        pushd "$APK_DIR"
+        # Compile the app's Android resources (icons, XML config), if it has any.
+        APP_RES_DIR="$APP_DIR/android/res"
+        COMPILED_APP_RES=()
+        if [[ -d "$APP_RES_DIR" ]]; then
+            $BT/aapt2 compile --dir "$APP_RES_DIR" -o app_res.zip
+            COMPILED_APP_RES=(app_res.zip)
+        fi
+        AAPT_VERSION=()
+        if [[ -n "${EVI_APP_BUILD:-}" ]]; then
+            AAPT_VERSION=(--version-code "$EVI_APP_BUILD" \
+                          --version-name "$EVI_APP_VERSION" --replace-version)
+        fi
+        AAPT_LINK=($BT/aapt2 link -I "$PLATFORM_JAR" \
+                   --manifest AndroidManifest.xml "${AAPT_VERSION[@]}")
+        mkdir -p java_classes
+        javac --release 11 -nowarn -classpath "$PLATFORM_JAR" -d java_classes \
+            $(find "$EVI_DIR/src/platform/android/java" -name '*.java')
+        $BT/d8 --min-api 24 --lib "$PLATFORM_JAR" --output . \
+            $(find java_classes -name '*.class')
+
+        # An app signs with its own key by naming it:
+        #   EVI_ANDROID_KEYSTORE           path to the keystore
+        #   EVI_ANDROID_KEYSTORE_PASSWORD  its password
+        #   EVI_ANDROID_KEY_ALIAS          the key in it (optional if it holds one)
+        #   EVI_ANDROID_KEY_PASSWORD       the key's password (default: the store's)
+        # Passwords reach the signers by variable name, so they stay out of `ps`.
+        export EVI_ANDROID_KEY_PASSWORD=${EVI_ANDROID_KEY_PASSWORD:-$EVI_ANDROID_KEYSTORE_PASSWORD}
+
+        if [[ $RUN == "bundle" ]]; then
+            # A bundle's base module holds what the APK does, with the manifest
+            # and resources in protobuf form and each kind in its own folder.
+            "${AAPT_LINK[@]}" --proto-format -o proto.apk "${COMPILED_APP_RES[@]}"
+            mkdir -p base/manifest base/dex
+            unzip -q proto.apk -d base
+            mv base/AndroidManifest.xml base/manifest/
+            cp classes.dex base/dex/
+            cp -R lib assets base/
+            (cd base && zip -qrD ../base.zip .)
+            # Play wants native libraries stored uncompressed on 16 KB page
+            # boundaries, so devices with 16 KB pages can load them in place.
+            echo '{"optimizations": {"uncompressNativeLibraries":
+                  {"enabled": true, "alignment": "PAGE_ALIGNMENT_16K"}}}' \
+                 > bundle_config.json
+            java -jar "$EVI_DIR/dependencies/bin/bundletool.jar" build-bundle \
+                 --modules=base.zip --config=bundle_config.json \
+                 --output=$APP_NAME.aab --overwrite
+            # Play takes a bundle signed with the upload key. Without a key it
+            # stays unsigned.
+            if [[ -n "${EVI_ANDROID_KEYSTORE:-}" ]]; then
+                # jarsigner needs the alias, so take the keystore's first key.
+                ALIAS=${EVI_ANDROID_KEY_ALIAS:-$(keytool -list \
+                    -keystore "$EVI_ANDROID_KEYSTORE" \
+                    -storepass:env EVI_ANDROID_KEYSTORE_PASSWORD |
+                    sed -n 's/,.*PrivateKeyEntry.*//p' | head -1)}
+                jarsigner -keystore "$EVI_ANDROID_KEYSTORE" \
+                          -storepass:env EVI_ANDROID_KEYSTORE_PASSWORD \
+                          -keypass:env EVI_ANDROID_KEY_PASSWORD \
+                          $APP_NAME.aab "$ALIAS"
+            fi
+            popd
+            echo "Built $APK_DIR/$APP_NAME.aab"
+            exit 0
+        fi
+
+        "${AAPT_LINK[@]}" -o unsigned.apk "${COMPILED_APP_RES[@]}"
+        zip unsigned.apk classes.dex
+        # Add lib/ and assets/ to the APK. aapt2 link above gave us the base.
+        zip -r unsigned.apk lib/ assets/
+
+        $BT/zipalign -f -p 4 unsigned.apk aligned.apk
+
+        # Sign with the app's key, or else a debug keystore created on first use.
+        if [[ -n "${EVI_ANDROID_KEYSTORE:-}" ]]; then
+            SIGN_ARGS=(--ks "$EVI_ANDROID_KEYSTORE"
+                       --ks-pass env:EVI_ANDROID_KEYSTORE_PASSWORD
+                       --key-pass env:EVI_ANDROID_KEY_PASSWORD)
+            if [[ -n "${EVI_ANDROID_KEY_ALIAS:-}" ]]; then
+                SIGN_ARGS+=(--ks-key-alias "$EVI_ANDROID_KEY_ALIAS")
+            fi
+        else
+            KS="$HOME/.android/evi-debug.keystore"
+            if [[ ! -f "$KS" ]]; then
+                mkdir -p "$HOME/.android"
+                keytool -genkeypair -keystore "$KS" -storepass android \
+                        -keypass android -alias androiddebugkey -dname "CN=evi" \
+                        -keyalg RSA -validity 10000 -keysize 2048 2>/dev/null
+            fi
+            SIGN_ARGS=(--ks "$KS" --ks-pass pass:android)
+        fi
+
+        $BT/apksigner sign "${SIGN_ARGS[@]}" --out $APP_NAME.apk aligned.apk
+        popd
+
+        echo "Built $APK_DIR/$APP_NAME.apk"
+        if [[ $RUN == "package" ]]; then
+            exit 0
+        fi
+        adb install -r "$APK_DIR/$APP_NAME.apk"
+        # Pass --riv=<basename> via Intent extra; main_android.cpp reads it
+        # the same way it reads backend / headless / frames / viewport.
+        # Everything else rides the `args` extra, word-split app side. Its
+        # value keeps its quotes so the device shell hands am one argument.
+        # -S stops the copy an install relaunched, which lacks these extras.
+        # The launcher activity is NativeActivity or the app's own subclass.
+        LAUNCHER=$(adb shell cmd package resolve-activity --brief \
+            -c android.intent.category.LAUNCHER "$EVI_APP_ID" | tail -1 | tr -d '\r')
+        ANDROID_LAUNCH=(am start -S -n "$LAUNCHER")
+        if [[ -n "$EVI_RIV_BASENAME" ]]; then
+            ANDROID_LAUNCH+=(--es riv "'$EVI_RIV_BASENAME'")
+        fi
+        if [[ ${#EVI_FORWARDED_ARGS[@]} -gt 0 ]]; then
+            ANDROID_LAUNCH+=(--es args "'${EVI_FORWARDED_ARGS[*]}'")
+        fi
+        adb shell "${ANDROID_LAUNCH[@]}"
+    else
+        # macOS / Linux: run the binary directly. Forward --riv=<host-path>
+        # straight through (no bundle indirection).
+        if [[ -n "$EVI_RIV_PATH" ]]; then
+            $TOOL $(out_binary) --riv="$EVI_RIV_PATH" "${EVI_FORWARDED_ARGS[@]}"
+        else
+            $TOOL $(out_binary) "${EVI_FORWARDED_ARGS[@]}"
+        fi
+    fi
+elif [[ $RUN == "test" ]]; then
+    $TOOL $(out_binary)_tests
+fi

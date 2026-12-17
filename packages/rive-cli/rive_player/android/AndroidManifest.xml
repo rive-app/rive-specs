@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="app.rive.rive_player"
+          android:versionCode="1"
+          android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34"/>
+    <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+
+    <application android:label="RivePlayer"
+                 android:hasCode="false"
+                 android:allowBackup="true"
+                 android:debuggable="true"
+                 android:usesCleartextTraffic="true">
+        <activity android:name="android.app.NativeActivity"
+                  android:label="RivePlayer"
+                  android:configChanges="orientation|keyboardHidden|screenSize"
+                  android:exported="true">
+            <meta-data android:name="android.app.lib_name"
+                       android:value="rive_player"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <!-- A scene played in a process of its own (the player's scene-process flag). -->
+        <service android:name="app.rive.evi.ProcessService"
+                 android:process=":scene"
+                 android:isolatedProcess="true"
+                 android:exported="false"/>
+    </application>
+</manifest>

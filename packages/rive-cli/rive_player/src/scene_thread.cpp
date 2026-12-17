@@ -1,0 +1,463 @@
+#ifdef RIVE_CANVAS
+
+#include "rive_cli/player/scene_thread.hpp"
+#include "rive_cli/player/deferred_display.hpp"
+
+#include "evi/graphics_context.hpp"
+#include "rive/animation/state_machine_instance.hpp"
+#include "rive/async/job_pool.hpp"
+#include "rive/async/work_pool.hpp"
+#include "rive/renderer/scoped_autorelease_pool.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#if defined(__APPLE__)
+#include <pthread.h>
+#endif
+
+namespace rive::cli
+{
+namespace
+{
+// Takes the scene's lines on its thread and gives them out on the sink's.
+class QueuedLog : public LogSink
+{
+public:
+  void appendSystem(const std::string& message) override
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_lines.push_back({true, {}, 0, message, false});
+  }
+
+  void appendConsole(
+      const std::string& script,
+      uint32_t line,
+      const std::string& message,
+      bool isError) override
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_lines.push_back({false, script, line, message, isError});
+  }
+
+  void flush(LogSink& sink)
+  {
+    std::vector<Line> lines;
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      lines.swap(m_lines);
+    }
+    for (const Line& line : lines)
+    {
+      if (line.system)
+        sink.appendSystem(line.message);
+      else
+        sink.appendConsole(line.script, line.line, line.message, line.isError);
+    }
+  }
+
+private:
+  struct Line
+  {
+    bool system;
+    std::string script;
+    uint32_t line;
+    std::string message;
+    bool isError;
+  };
+  std::mutex m_mutex;
+  std::vector<Line> m_lines;
+};
+} // namespace
+
+struct SceneThread::Impl
+{
+  using Task = std::function<void(SceneView&)>;
+  // A debugger's scripts are slow, and some run on with no budget.
+  static constexpr std::chrono::milliseconds kPatience{16};
+
+  // The frame the showing thread wants next. One at most waits: asked again
+  // before the scene gets to it, the time adds up and the newer box wins.
+  struct Wanted
+  {
+    bool pending = false;
+    AABB box;
+    float scale = 1;
+    double elapsed = 0;
+  };
+
+  Impl(
+      evi::GraphicsContext* gc,
+      LogSink& sink,
+      Companion* companion,
+      const char* name)
+      : graphics(gc)
+      , sink(sink)
+      , companion(companion)
+      , name(name)
+      , preview(gc)
+      , thread(LaneThread::start([this] { loop(); }))
+  {}
+
+  void end()
+  {
+    Companion* last;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      stop = true;
+      last = companion;
+    }
+    work.notify_all();
+    if (last != nullptr)
+      last->release();
+    thread.join();
+  }
+
+  // On the scene's thread.
+  void accompany(SceneView& scene, Companion* next)
+  {
+    if (companion != nullptr)
+    {
+      companion->leave(scene);
+      companion->detach();
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      companion = next;
+    }
+    if (next != nullptr)
+      next->attach(scene);
+  }
+
+  // Waits for `done`, short of `limit`. False when it gave up, which with a
+  // companion is past kPatience at most, and at once on a thread it holds.
+  template <typename Done>
+  bool await(
+      std::unique_lock<std::mutex>& lock,
+      std::optional<std::chrono::milliseconds> limit,
+      Done done)
+  {
+    if (companion == nullptr)
+    {
+      if (limit)
+        return idle.wait_for(lock, *limit, done);
+      idle.wait(lock, done);
+      return true;
+    }
+    const auto end = std::chrono::steady_clock::now() +
+                     std::min(limit.value_or(kPatience), kPatience);
+    while (!done())
+    {
+      if (companion->holding() || std::chrono::steady_clock::now() >= end)
+        return false;
+      // The companion does not say when it starts to hold.
+      idle.wait_for(lock, std::chrono::milliseconds(4));
+    }
+    return true;
+  }
+
+  // The task's place in line, which finished reaches once it has run.
+  uint64_t enqueue(Task task)
+  {
+    uint64_t serial;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      tasks.push_back(std::move(task));
+      serial = ++posted;
+    }
+    work.notify_one();
+    return serial;
+  }
+
+  void loop()
+  {
+#if defined(__APPLE__)
+    pthread_setname_np(name);
+#endif
+    play();
+    stage.reset();
+    // After the scene, whose resources the recording holds.
+    preview.endRecording();
+    if (companion != nullptr)
+      companion->detach();
+  }
+
+  void play()
+  {
+    // A poll runs the work it finds and its callbacks, and the showing
+    // thread polls too: this scene's work stays in a pool of this thread's.
+    rive_useThreadWorkPool();
+    // Before the scene, whose callback sets it.
+    bool replaced = false;
+    SceneView scene(log, /*forceInlineReplay=*/true);
+    if (companion != nullptr)
+      companion->attach(scene);
+    scene.onCreate(graphics, nullptr, preview.importFactory());
+    scene.setCursorCallback([this](evi::CursorShape shape) {
+      std::lock_guard<std::mutex> lock(mutex);
+      state.cursor = shape;
+    });
+    scene.setSceneChangedCallback([&replaced] { replaced = true; });
+    for (;;)
+    {
+      // Scene code can leave autoreleased objects, and this thread has no
+      // run loop to drain them.
+      gpu::ScopedAutoreleasePool pool;
+      std::deque<Task> ready;
+      Wanted frame;
+      uint64_t taken, frames;
+      bool flushing;
+      {
+        std::unique_lock<std::mutex> lock(mutex);
+        idle.notify_all();
+        work.wait(lock, [this] {
+          return stop || drain || flush || !tasks.empty() || wanted.pending;
+        });
+        // What was posted still runs, since run() may be waiting on it.
+        if (stop && tasks.empty())
+          return;
+        ready.swap(tasks);
+        taken = posted;
+        frames = asked;
+        frame = std::exchange(wanted, Wanted{});
+        flushing = std::exchange(flush, false);
+        drain = false;
+      }
+      if (companion != nullptr)
+        companion->turn(scene);
+      for (Task& task : ready)
+        task(scene);
+      // Time asked of the scene before it was replaced was the old one's.
+      const bool another = std::exchange(replaced, false);
+      if (std::exchange(restaged, false) || another)
+      {
+        frame.elapsed = 0;
+        std::lock_guard<std::mutex> lock(mutex);
+        wanted.elapsed = 0;
+      }
+      if (frame.pending)
+        record(scene, frame, frames);
+      else if (flushing)
+        preview.flush();
+      scene.drainConsole();
+      State told;
+      told.transform = scene.embeddedTransform();
+      told.wantsKeyboard = scene.expectsKeyboard();
+      // Before the lock: a stage may block to answer.
+      if (stage)
+        stage->tell(told);
+      std::lock_guard<std::mutex> lock(mutex);
+      state.transform = told.transform;
+      state.wantsKeyboard = told.wantsKeyboard;
+      finished = taken;
+      drawn = frames;
+    }
+  }
+
+  void record(SceneView& scene, const Wanted& frame, uint64_t serial)
+  {
+    const auto width = static_cast<uint32_t>(
+        std::ceil(frame.box.width() * frame.scale));
+    const auto height = static_cast<uint32_t>(
+        std::ceil(frame.box.height() * frame.scale));
+    if (width == 0 || height == 0)
+      return;
+    preview.record(width, height, [&](Renderer& renderer) {
+      renderer.save();
+      renderer.scale(frame.scale, frame.scale);
+      renderer.translate(-frame.box.minX, -frame.box.minY);
+      Picture picture{serial, frame.box};
+      if (stage)
+        picture.told = stage->draw(renderer, frame.box, frame.elapsed);
+      else
+        scene
+            .drawInto(renderer, nullptr, frame.box, frame.scale, frame.elapsed);
+      renderer.restore();
+      // Ahead of its record, so whoever takes that finds this.
+      std::lock_guard<std::mutex> lock(mutex);
+      pictures.push_back(std::move(picture));
+    });
+  }
+
+  // On the showing thread: hands on what was recorded, and with each record
+  // its picture.
+  void present(evi::Frame* frame)
+  {
+    size_t records = preview.present(frame);
+    std::lock_guard<std::mutex> lock(mutex);
+    for (; records > 0; --records)
+    {
+      handed = std::move(pictures.front());
+      pictures.pop_front();
+    }
+  }
+
+  evi::GraphicsContext* graphics;
+  LogSink& sink;
+  // The scene thread's to change, under the mutex for the other to read.
+  Companion* companion;
+  const char* name;
+  QueuedLog log;
+  // Recorded into on the scene's thread, presented on the showing one.
+  DeferredPreview preview;
+  // The scene thread's own: what it draws in place of the scene, and
+  // whether that just changed.
+  std::shared_ptr<Stage> stage;
+  bool restaged = false;
+
+  std::mutex mutex;
+  std::condition_variable work, idle;
+  std::deque<Task> tasks;
+  // How many tasks were ever posted, and how many of them have run.
+  uint64_t posted = 0, finished = 0;
+  Wanted wanted;
+  State state;
+  // Asked by the showing thread: drain the scene's console, and take what a
+  // scene that is not shown has recorded.
+  bool drain = false, flush = false;
+  // How many frames were ever asked for, and how many of them are drawn.
+  uint64_t asked = 0, drawn = 0;
+  // The frames recorded and yet to be handed on, and the last that was.
+  std::deque<Picture> pictures;
+  Picture handed;
+  bool stop = false;
+  // Last, so the thread starts with everything above made.
+  LaneThread thread;
+};
+
+SceneThread::SceneThread(
+    evi::GraphicsContext* gc,
+    LogSink& sink,
+    Companion* companion,
+    const char* name)
+    : m_impl(std::make_unique<Impl>(gc, sink, companion, name))
+{}
+
+// With m_impl still set: the thread's last tasks post to it as it ends.
+SceneThread::~SceneThread() { m_impl->end(); }
+
+void SceneThread::accompany(Companion* companion)
+{
+  auto& p = *m_impl;
+  Companion* last;
+  {
+    std::lock_guard<std::mutex> lock(p.mutex);
+    last = p.companion;
+  }
+  // A thread it held would never get to the change.
+  if (last != nullptr)
+    last->release();
+  run([&p, companion](SceneView& scene) { p.accompany(scene, companion); });
+}
+
+void SceneThread::post(std::function<void(SceneView&)> work)
+{
+  m_impl->enqueue(std::move(work));
+}
+
+uint64_t SceneThread::stage(std::shared_ptr<Stage> stage)
+{
+  auto* impl = m_impl.get();
+  impl->enqueue([impl, stage = std::move(stage)](SceneView&) mutable {
+    impl->stage = std::move(stage);
+    impl->restaged = true;
+  });
+  std::lock_guard<std::mutex> lock(impl->mutex);
+  return impl->asked + 1;
+}
+
+void SceneThread::run(const std::function<void(SceneView&)>& work)
+{
+  auto& p = *m_impl;
+  const uint64_t serial = p.enqueue(work);
+  std::unique_lock<std::mutex> lock(p.mutex);
+  p.idle.wait(lock, [&] { return p.finished >= serial; });
+}
+
+bool SceneThread::settle(std::optional<std::chrono::milliseconds> limit)
+{
+  auto& p = *m_impl;
+  std::unique_lock<std::mutex> lock(p.mutex);
+  const uint64_t serial = p.posted;
+  return p.await(lock, limit, [&] { return p.finished >= serial; });
+}
+
+void SceneThread::render(
+    evi::Frame* frame,
+    const AABB& box,
+    float scale,
+    double elapsed,
+    bool shown)
+{
+  if (frame == nullptr)
+    return;
+  auto& p = *m_impl;
+  {
+    std::unique_lock<std::mutex> lock(p.mutex);
+    p.wanted.pending = true;
+    p.wanted.box = box;
+    p.wanted.scale = scale;
+    p.wanted.elapsed += elapsed;
+    const uint64_t mine = ++p.asked;
+    p.work.notify_one();
+    // An immediate window replays in its own frame, so it waits for the
+    // scene's, and for no more of the tasks that go on after it.
+    if (shown && p.graphics->deferredPresenter() == nullptr)
+      p.await(lock, std::nullopt, [&] { return p.drawn >= mine; });
+  }
+  p.present(frame);
+}
+
+void SceneThread::present(evi::Frame* frame)
+{
+  if (frame == nullptr)
+    return;
+  {
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    m_impl->flush = true;
+  }
+  m_impl->work.notify_one();
+  m_impl->present(frame);
+}
+
+SceneThread::Picture SceneThread::handed() const
+{
+  std::lock_guard<std::mutex> lock(m_impl->mutex);
+  return m_impl->handed;
+}
+
+void SceneThread::draw(
+    Renderer& renderer,
+    float x,
+    float y,
+    float width,
+    float height)
+{
+  m_impl->preview.draw(renderer, x, y, width, height);
+}
+
+SceneThread::State SceneThread::state() const
+{
+  std::lock_guard<std::mutex> lock(m_impl->mutex);
+  return m_impl->state;
+}
+
+void SceneThread::flushLog()
+{
+  {
+    std::lock_guard<std::mutex> lock(m_impl->mutex);
+    m_impl->drain = true;
+  }
+  m_impl->work.notify_one();
+  m_impl->log.flush(m_impl->sink);
+}
+
+} // namespace rive::cli
+
+#endif // RIVE_CANVAS

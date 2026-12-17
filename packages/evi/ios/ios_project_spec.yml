@@ -1,0 +1,101 @@
+name: ${APP_NAME}
+targets:
+  ${APP_NAME}:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - dummy.cpp
+      # main_ios.mm must compile with UIKit / PrivateFrameworks search paths
+      # that xcodebuild wires up automatically. Keeping it here (vs in the
+      # static lib) avoids an SDK-internal UIUtilities.framework lookup fail.
+      - ${EVI_DIR}/src/platform/ios/main_ios.mm
+      # The app's own iOS files (icon, privacy manifest), staged from its ios/
+      # folder by the evi script.
+      - app
+    # The evi script stages everything the app bundles (resources/* plus
+    # anything passed via --asset=<path> / --riv=<path>) into assets/. A
+    # resources group would flatten it, and an app that ships folders of its
+    # files (paths in an index, say) needs them where it put them, so the
+    # tree is copied into the bundle as it is. This runs before the app is
+    # signed. A blue folder reference would do the same but nests it all
+    # under assets/, and iOS 26 codesign trips on those.
+    postCompileScripts:
+      - name: Copy bundled files
+        script: |
+          if [ -d "$SRCROOT/assets" ]; then
+            rsync -a --exclude=.DS_Store "$SRCROOT/assets/" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/"
+          fi
+        basedOnDependencyAnalysis: false
+    info:
+      path: ${APP_NAME}.xcodeproj/info.plist
+      properties:
+        CFBundleDevelopmentRegion: $(DEVELOPMENT_LANGUAGE)
+        CFBundleExecutable: $(EXECUTABLE_NAME)
+        CFBundleIdentifier: ${EVI_APP_ID}
+        CFBundleInfoDictionaryVersion: 6.0
+        CFBundleName: "$(PRODUCT_NAME)"
+        CFBundleDisplayName: "${EVI_APP_TITLE}"
+        CFBundlePackageType: APPL
+        CFBundleShortVersionString: ${EVI_APP_VERSION}
+        CFBundleVersion: "${EVI_BUNDLE_VERSION}"
+        UILaunchStoryboardName: ""
+        # The documented way to opt into scenes before iOS 27, which requires them.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # Apps that reach a dev machine on the LAN (the rive-cli live link)
+        # need this or iOS refuses the connection with no prompt.
+        NSLocalNetworkUsageDescription:
+          "Connects to a Rive development server on your local network."
+        UIRequiredDeviceCapabilities:
+          - metal
+          - arm64
+    settings:
+      base:
+        # main() comes from main_ios.mm compiled into the target, so no
+        # force_load dance is needed. -ObjC pulls any static-lib Obj-C
+        # categories (e.g. Metal helpers) into the final binary.
+        OTHER_LDFLAGS: "-ObjC ${EVI_LINKER_FLAGS}"
+        HEADER_SEARCH_PATHS: "${EVI_DIR}/include ${EVI_DIR}/../runtime/renderer/include ${EVI_DIR}/../runtime/include"
+        # Enable ARC for the .mm (same as the premake side).
+        CLANG_ENABLE_OBJC_ARC: "YES"
+        CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+        GCC_C_LANGUAGE_STANDARD: "c11"
+        ONLY_ACTIVE_ARCH: "YES"
+        # The script above copies from outside its declared inputs.
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        # Copy PNGs unchanged. Xcode otherwise converts them to Apple's own PNG
+        # variant, which Rive's image decoder can't read.
+        COMPRESS_PNG_FILES: "NO"
+        STRIP_PNG_TEXT: "NO"
+        # "AppIcon" when the app's ios/ folder has an app icon (set by the evi
+        # script).
+        ASSETCATALOG_COMPILER_APPICON_NAME: "${EVI_IOS_APPICON}"
+        # "app/App.entitlements" when the staged app files carry one (set by
+        # the evi script).
+        CODE_SIGN_ENTITLEMENTS: "${EVI_IOS_ENTITLEMENTS}"
+        # Swift sources among the app's files compile beside main_ios.mm.
+        SWIFT_VERSION: "5.0"
+        # RIVE_CANVAS / WITH_RIVE_SCRIPTING match the premake defines so
+        # header guards in the Rive includes behave consistently.
+        GCC_PREPROCESSOR_DEFINITIONS: "EVI_PLATFORM_IOS EVI_BACKEND_METAL ORE_BACKEND_METAL RIVE_ORE RIVE_CANVAS WITH_RIVE_TEXT WITH_RIVE_LAYOUT WITH_RIVE_SCRIPTING ${EVI_SCRIPTING_DEFINES} RIVE_IOS"
+      configs:
+        debug:
+          LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: ../iossim_universal_debug/
+          LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: ../ios_universal_debug/
+        release:
+          LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: ../iossim_universal_release/
+          LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: ../ios_universal_release/
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: Foundation.framework
+      - sdk: UIKit.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreAudio.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreFoundation.framework
+      - sdk: AVFoundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: CoreText.framework
+      - sdk: ImageIO.framework
