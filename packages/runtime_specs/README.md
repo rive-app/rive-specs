@@ -36,6 +36,22 @@ This writes `out/rive_xr.spk`, signed with a developer key it makes once at
 the library, which is where the player looks for it. Set `RIVE_XR_FILE` on the
 device to load another.
 
+### Scripts compiled ahead of time
+
+By default the player interprets a file's scripts. To ship them compiled as
+well:
+
+```bash
+SPECS_NDK=~/specsndk ./package.sh --aot path/to/file.riv
+```
+
+This writes `out/rive_xr_aot.spk`, with a `.aot` file per script module
+beside the `.riv`. It needs the `rive` CLI, from `RIVE_CLI` or the `PATH`,
+and its `wamrc` (see `RIVE_WAMRC`). The player's log says which it runs:
+`script tier: aot` or `script tier: interp`. Compiled code has to be mapped
+as executable memory, which we have not yet seen the glasses allow; if they
+refuse, the player falls back to interpreting.
+
 The script prints the permissions it embedded in the library. Each one has to
 be listed in `spk/manifest.json` too, or the device refuses the package.
 `FOUND_TRACKERS` is what gives the player hand tracking.

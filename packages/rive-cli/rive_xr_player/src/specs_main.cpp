@@ -40,16 +40,23 @@ void say(const char* what)
   fflush(stdout);
 }
 
-// The file ships beside the library, unless RIVE_XR_FILE names another.
+// Where the package's files are: beside the library.
+std::string packageFolder()
+{
+  Dl_info info;
+  std::string path = dladdr((void*)&packageFolder, &info) != 0 ? info.dli_fname
+                                                               : "";
+  return path.substr(0, path.find_last_of('/') + 1);
+}
+
+// The file ships in the package, unless RIVE_XR_FILE names another.
 std::string filePath()
 {
   if (const char* named = getenv("RIVE_XR_FILE"))
   {
     return named;
   }
-  Dl_info info;
-  std::string path = dladdr((void*)&filePath, &info) != 0 ? info.dli_fname : "";
-  return path.substr(0, path.find_last_of('/') + 1) + "rive_xr.riv";
+  return packageFolder() + "rive_xr.riv";
 }
 
 void show()
@@ -74,6 +81,8 @@ void show()
     return;
   }
 
+  // A package may ship its scripts compiled, as .aot files beside the .riv.
+  setenv("RIVE_WASM_AOT_CACHE", packageFolder().c_str(), 0);
   auto app = evi_make_app();
   const std::string riv = "--riv=" + filePath();
   std::vector<const char*> args = {riv.c_str()};

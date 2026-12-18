@@ -433,6 +433,11 @@ public:
     App::onCreate(gc, window);
 #ifdef RIVE_OPENXR
     rive::cli::beginHeadset(gc);
+    if (rive::OpenXRSession::get() != nullptr)
+    {
+      // No raster ordering on a headset's GPU, and crisper than multisampling.
+      gc->setRenderMode(evi::RenderMode::Inkbleed);
+    }
 #endif
 #if defined(EVI_PLATFORM_ANDROID) && defined(RIVE_AOT_COMPILE_PROCESS)
     if (m_deviceCompile)

@@ -439,7 +439,10 @@ public:
       , m_shown(shown)
       , m_target(target)
       , m_clearColor(clearColor)
-  {}
+  {
+    m_screenMode.enableInkbleed = graphics->renderMode() ==
+                                  evi::RenderMode::Inkbleed;
+  }
 
   gpu::RenderContext* renderContext() override
   {
@@ -742,6 +745,7 @@ private:
           .loadAction = keep ? gpu::LoadAction::preserveRenderTarget
                              : gpu::LoadAction::clear,
           .clearColor = 0,
+          .enableInkbleed = m_screenMode.enableInkbleed,
       });
       RiveRenderer renderer(renderContext());
       m_eyes->panelMesh.draw(
@@ -790,6 +794,7 @@ private:
         .loadAction = clear ? gpu::LoadAction::clear
                             : gpu::LoadAction::preserveRenderTarget,
         .clearColor = color,
+        .enableInkbleed = m_screenMode.enableInkbleed,
     });
     m_screenRenderer = std::make_unique<RiveRenderer>(renderContext());
   }
