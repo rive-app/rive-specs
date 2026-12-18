@@ -1626,6 +1626,12 @@ struct DeferredPreview::Impl
     uint32_t height;
     // False for what a flush took, which owes the canvas no frame.
     bool drawn;
+    uint32_t surface;
+  };
+  struct Surface
+  {
+    rcp<gpu::RenderCanvas> canvas;
+    bool ready = false;
   };
   explicit Impl(evi::GraphicsContext* gc) : graphics(gc), caps(oreCapsOf(gc)) {}
   ~Impl()
@@ -1652,14 +1658,14 @@ struct DeferredPreview::Impl
   // Recorded and yet to be presented, in order.
   std::mutex mutex;
   std::vector<Recorded> recorded;
-  // The size last recorded at, which a flush keeps.
-  uint32_t width = 1, height = 1;
+  // The surface and size last recorded at, which a flush keeps.
+  uint32_t width = 1, height = 1, surface = 0;
   // What replays the session's frames. Shared with the passes playback has
   // yet to run.
   std::shared_ptr<cmd::DeferredReplayer>
       replayer = std::make_shared<cmd::DeferredReplayer>();
-  rcp<gpu::RenderCanvas> canvas;
-  bool ready = false;
+  // The showing thread's own.
+  std::vector<Surface> surfaces;
 };
 
 DeferredPreview::DeferredPreview(evi::GraphicsContext* gc)
@@ -1683,7 +1689,8 @@ void DeferredPreview::render(
 void DeferredPreview::record(
     uint32_t width,
     uint32_t height,
-    const std::function<void(Renderer&)>& draw)
+    const std::function<void(Renderer&)>& draw,
+    uint32_t surface)
 {
   auto& p = *m_impl;
   auto& session = p.recording();
@@ -1693,7 +1700,8 @@ void DeferredPreview::record(
   draw(*session.screenRenderer(0));
   p.width = width;
   p.height = height;
-  Impl::Recorded taken{cmd::takeFrame(session), width, height, true};
+  p.surface = surface;
+  Impl::Recorded taken{cmd::takeFrame(session), width, height, true, surface};
   std::lock_guard<std::mutex> lock(p.mutex);
   p.recorded.push_back(std::move(taken));
 }
@@ -1703,7 +1711,8 @@ void DeferredPreview::flush()
   auto& p = *m_impl;
   if (p.session == nullptr || !p.session->recordedThisFrame())
     return;
-  Impl::Recorded taken{cmd::takeFrame(*p.session), p.width, p.height, false};
+  Impl::Recorded
+      taken{cmd::takeFrame(*p.session), p.width, p.height, false, p.surface};
   std::lock_guard<std::mutex> lock(p.mutex);
   p.recorded.push_back(std::move(taken));
 }
@@ -1723,19 +1732,22 @@ size_t DeferredPreview::present(evi::Frame* frame)
   for (Impl::Recorded& next : recorded)
   {
     records += next.drawn;
-    if (!p.canvas || p.canvas->width() != next.width ||
-        p.canvas->height() != next.height)
+    if (p.surfaces.size() <= next.surface)
+      p.surfaces.resize(next.surface + 1);
+    auto& [canvas, ready] = p.surfaces[next.surface];
+    if (!canvas || canvas->width() != next.width ||
+        canvas->height() != next.height)
     {
       // A size the device refuses keeps the canvas it had, or the smallest
       // one: every recorded frame has to replay, or the ones after it name
       // resources never made.
-      auto canvas = makeCanvas(p.graphics, next.width, next.height);
-      if (!canvas && !p.canvas)
-        canvas = makeCanvas(p.graphics, 1, 1);
-      if (canvas)
-        p.canvas = std::move(canvas);
+      auto made = makeCanvas(p.graphics, next.width, next.height);
+      if (!made && !canvas)
+        made = makeCanvas(p.graphics, 1, 1);
+      if (made)
+        canvas = std::move(made);
     }
-    if (!p.canvas)
+    if (!canvas)
       continue;
     if (presenter != nullptr)
       presenter->addPrePass(std::make_unique<PreviewPass>(
@@ -1743,7 +1755,7 @@ size_t DeferredPreview::present(evi::Frame* frame)
           p.replayer,
           std::move(next.frame),
           next.drawn,
-          p.canvas));
+          canvas));
     else
       replayPreview(
           p.graphics,
@@ -1751,11 +1763,10 @@ size_t DeferredPreview::present(evi::Frame* frame)
           *p.replayer,
           next.frame,
           next.drawn,
-          p.canvas.get());
+          canvas.get());
     // A canvas kept from another size is not the frame's picture.
     if (next.drawn)
-      p.ready = p.canvas->width() == next.width &&
-                p.canvas->height() == next.height;
+      ready = canvas->width() == next.width && canvas->height() == next.height;
   }
   return records;
 }
@@ -1765,10 +1776,13 @@ void DeferredPreview::draw(
     float x,
     float y,
     float width,
-    float height)
+    float height,
+    uint32_t surface)
 {
-  auto& canvas = m_impl->canvas;
-  if (!canvas || !m_impl->ready)
+  if (surface >= m_impl->surfaces.size())
+    return;
+  const auto& [canvas, ready] = m_impl->surfaces[surface];
+  if (!canvas || !ready)
     return;
   renderer.save();
   renderer.translate(x, y);

@@ -59,7 +59,8 @@ public:
         rive::Renderer& renderer,
         const rive::AABB& box,
         double elapsed) = 0;
-    // What the showing thread reads of it after each turn.
+    // What the showing thread reads of it after each turn, asked of the
+    // first surface's only.
     virtual void tell(State& state) const = 0;
   };
 
@@ -79,9 +80,11 @@ public:
   void run(const std::function<void(SceneView&)>& work);
   // Queued for the scene's thread, in order.
   void post(std::function<void(SceneView&)> work);
+
+  // A surface past 0 is a picture beside the scene's, drawn only with a stage.
   // In order with what was posted: frames from then on draw the stage, or the
   // scene with null. Returns the number of the first frame asked for after.
-  uint64_t stage(std::shared_ptr<Stage> stage);
+  uint64_t stage(std::shared_ptr<Stage> stage, uint32_t surface = 0);
   // Waits for what was posted so far to run and state() to tell of it, as
   // long as `limit`. With a companion, a frame's worth at most, and not at
   // all on a thread it holds. False when it gave up.
@@ -94,7 +97,8 @@ public:
       const rive::AABB& box,
       float scale,
       double elapsed,
-      bool shown = true);
+      bool shown = true,
+      uint32_t surface = 0);
   // Hands on what the scene's thread recorded without asking it for a
   // frame, for a scene that is loaded but not shown.
   void present(evi::Frame* frame);
@@ -109,9 +113,15 @@ public:
     std::shared_ptr<const void> told;
   };
   // The last frame handed on.
-  Picture handed() const;
+  Picture handed(uint32_t surface = 0) const;
   // Composites the last frame handed on.
-  void draw(rive::Renderer&, float x, float y, float width, float height);
+  void draw(
+      rive::Renderer&,
+      float x,
+      float y,
+      float width,
+      float height,
+      uint32_t surface = 0);
 
   State state() const;
 

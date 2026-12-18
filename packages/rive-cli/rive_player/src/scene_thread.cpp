@@ -74,6 +74,14 @@ private:
   std::mutex m_mutex;
   std::vector<Line> m_lines;
 };
+
+// A surface's place in `slots`, made on the way.
+template <typename T> T& slot(std::vector<T>& slots, uint32_t surface)
+{
+  if (slots.size() <= surface)
+    slots.resize(surface + 1);
+  return slots[surface];
+}
 } // namespace
 
 struct SceneThread::Impl
@@ -90,6 +98,13 @@ struct SceneThread::Impl
     AABB box;
     float scale = 1;
     double elapsed = 0;
+  };
+  // What a surface draws in place of the scene, and whether that just
+  // changed.
+  struct Staged
+  {
+    std::shared_ptr<Stage> stage;
+    bool fresh = false;
   };
 
   Impl(
@@ -181,7 +196,7 @@ struct SceneThread::Impl
     pthread_setname_np(name);
 #endif
     play();
-    stage.reset();
+    staged.clear();
     // After the scene, whose resources the recording holds.
     preview.endRecording();
     if (companion != nullptr)
@@ -210,14 +225,14 @@ struct SceneThread::Impl
       // run loop to drain them.
       gpu::ScopedAutoreleasePool pool;
       std::deque<Task> ready;
-      Wanted frame;
+      std::vector<Wanted> frame;
       uint64_t taken, frames;
       bool flushing;
       {
         std::unique_lock<std::mutex> lock(mutex);
         idle.notify_all();
         work.wait(lock, [this] {
-          return stop || drain || flush || !tasks.empty() || wanted.pending;
+          return stop || drain || flush || !tasks.empty() || wants;
         });
         // What was posted still runs, since run() may be waiting on it.
         if (stop && tasks.empty())
@@ -225,7 +240,8 @@ struct SceneThread::Impl
         ready.swap(tasks);
         taken = posted;
         frames = asked;
-        frame = std::exchange(wanted, Wanted{});
+        frame.swap(wanted);
+        wants = false;
         flushing = std::exchange(flush, false);
         drain = false;
       }
@@ -234,24 +250,35 @@ struct SceneThread::Impl
       for (Task& task : ready)
         task(scene);
       // Time asked of the scene before it was replaced was the old one's.
-      const bool another = std::exchange(replaced, false);
-      if (std::exchange(restaged, false) || another)
+      if (std::exchange(replaced, false))
+        slot(staged, 0).fresh = true;
+      for (uint32_t surface = 0; surface < staged.size(); surface++)
       {
-        frame.elapsed = 0;
+        if (!std::exchange(staged[surface].fresh, false))
+          continue;
+        if (surface < frame.size())
+          frame[surface].elapsed = 0;
         std::lock_guard<std::mutex> lock(mutex);
-        wanted.elapsed = 0;
+        if (surface < wanted.size())
+          wanted[surface].elapsed = 0;
       }
-      if (frame.pending)
-        record(scene, frame, frames);
-      else if (flushing)
+      bool recording = false;
+      for (uint32_t surface = 0; surface < frame.size(); surface++)
+      {
+        if (!frame[surface].pending)
+          continue;
+        recording = true;
+        record(scene, surface, frame[surface], frames);
+      }
+      if (!recording && flushing)
         preview.flush();
       scene.drainConsole();
       State told;
       told.transform = scene.embeddedTransform();
       told.wantsKeyboard = scene.expectsKeyboard();
       // Before the lock: a stage may block to answer.
-      if (stage)
-        stage->tell(told);
+      if (!staged.empty() && staged[0].stage)
+        staged[0].stage->tell(told);
       std::lock_guard<std::mutex> lock(mutex);
       state.transform = told.transform;
       state.wantsKeyboard = told.wantsKeyboard;
@@ -260,29 +287,46 @@ struct SceneThread::Impl
     }
   }
 
-  void record(SceneView& scene, const Wanted& frame, uint64_t serial)
+  void record(
+      SceneView& scene,
+      uint32_t surface,
+      const Wanted& frame,
+      uint64_t serial)
   {
+    Stage* stage = surface < staged.size() ? staged[surface].stage.get()
+                                           : nullptr;
+    // Only the first surface has the scene to draw.
+    if (stage == nullptr && surface != 0)
+      return;
     const auto width = static_cast<uint32_t>(
         std::ceil(frame.box.width() * frame.scale));
     const auto height = static_cast<uint32_t>(
         std::ceil(frame.box.height() * frame.scale));
     if (width == 0 || height == 0)
       return;
-    preview.record(width, height, [&](Renderer& renderer) {
-      renderer.save();
-      renderer.scale(frame.scale, frame.scale);
-      renderer.translate(-frame.box.minX, -frame.box.minY);
-      Picture picture{serial, frame.box};
-      if (stage)
-        picture.told = stage->draw(renderer, frame.box, frame.elapsed);
-      else
-        scene
-            .drawInto(renderer, nullptr, frame.box, frame.scale, frame.elapsed);
-      renderer.restore();
-      // Ahead of its record, so whoever takes that finds this.
-      std::lock_guard<std::mutex> lock(mutex);
-      pictures.push_back(std::move(picture));
-    });
+    preview.record(
+        width,
+        height,
+        [&](Renderer& renderer) {
+          renderer.save();
+          renderer.scale(frame.scale, frame.scale);
+          renderer.translate(-frame.box.minX, -frame.box.minY);
+          Picture picture{serial, frame.box};
+          if (stage)
+            picture.told = stage->draw(renderer, frame.box, frame.elapsed);
+          else
+            scene.drawInto(
+                renderer,
+                nullptr,
+                frame.box,
+                frame.scale,
+                frame.elapsed);
+          renderer.restore();
+          // Ahead of its record, so whoever takes that finds this.
+          std::lock_guard<std::mutex> lock(mutex);
+          pictures.push_back({surface, std::move(picture)});
+        },
+        surface);
   }
 
   // On the showing thread: hands on what was recorded, and with each record
@@ -293,7 +337,8 @@ struct SceneThread::Impl
     std::lock_guard<std::mutex> lock(mutex);
     for (; records > 0; --records)
     {
-      handed = std::move(pictures.front());
+      auto& [surface, picture] = pictures.front();
+      slot(handed, surface) = std::move(picture);
       pictures.pop_front();
     }
   }
@@ -306,26 +351,27 @@ struct SceneThread::Impl
   QueuedLog log;
   // Recorded into on the scene's thread, presented on the showing one.
   DeferredPreview preview;
-  // The scene thread's own: what it draws in place of the scene, and
-  // whether that just changed.
-  std::shared_ptr<Stage> stage;
-  bool restaged = false;
+  // The scene thread's own, by surface.
+  std::vector<Staged> staged;
 
   std::mutex mutex;
   std::condition_variable work, idle;
   std::deque<Task> tasks;
   // How many tasks were ever posted, and how many of them have run.
   uint64_t posted = 0, finished = 0;
-  Wanted wanted;
+  // By surface, and whether any of them is pending.
+  std::vector<Wanted> wanted;
+  bool wants = false;
   State state;
   // Asked by the showing thread: drain the scene's console, and take what a
   // scene that is not shown has recorded.
   bool drain = false, flush = false;
   // How many frames were ever asked for, and how many of them are drawn.
   uint64_t asked = 0, drawn = 0;
-  // The frames recorded and yet to be handed on, and the last that was.
-  std::deque<Picture> pictures;
-  Picture handed;
+  // The frames recorded and yet to be handed on, each with its surface, and
+  // the last that was of each surface.
+  std::deque<std::pair<uint32_t, Picture>> pictures;
+  std::vector<Picture> handed;
   bool stop = false;
   // Last, so the thread starts with everything above made.
   LaneThread thread;
@@ -361,12 +407,11 @@ void SceneThread::post(std::function<void(SceneView&)> work)
   m_impl->enqueue(std::move(work));
 }
 
-uint64_t SceneThread::stage(std::shared_ptr<Stage> stage)
+uint64_t SceneThread::stage(std::shared_ptr<Stage> stage, uint32_t surface)
 {
   auto* impl = m_impl.get();
-  impl->enqueue([impl, stage = std::move(stage)](SceneView&) mutable {
-    impl->stage = std::move(stage);
-    impl->restaged = true;
+  impl->enqueue([impl, surface, stage = std::move(stage)](SceneView&) mutable {
+    slot(impl->staged, surface) = {std::move(stage), true};
   });
   std::lock_guard<std::mutex> lock(impl->mutex);
   return impl->asked + 1;
@@ -393,17 +438,20 @@ void SceneThread::render(
     const AABB& box,
     float scale,
     double elapsed,
-    bool shown)
+    bool shown,
+    uint32_t surface)
 {
   if (frame == nullptr)
     return;
   auto& p = *m_impl;
   {
     std::unique_lock<std::mutex> lock(p.mutex);
-    p.wanted.pending = true;
-    p.wanted.box = box;
-    p.wanted.scale = scale;
-    p.wanted.elapsed += elapsed;
+    auto& wanted = slot(p.wanted, surface);
+    wanted.pending = true;
+    wanted.box = box;
+    wanted.scale = scale;
+    wanted.elapsed += elapsed;
+    p.wants = true;
     const uint64_t mine = ++p.asked;
     p.work.notify_one();
     // An immediate window replays in its own frame, so it waits for the
@@ -426,10 +474,10 @@ void SceneThread::present(evi::Frame* frame)
   m_impl->present(frame);
 }
 
-SceneThread::Picture SceneThread::handed() const
+SceneThread::Picture SceneThread::handed(uint32_t surface) const
 {
   std::lock_guard<std::mutex> lock(m_impl->mutex);
-  return m_impl->handed;
+  return surface < m_impl->handed.size() ? m_impl->handed[surface] : Picture{};
 }
 
 void SceneThread::draw(
@@ -437,9 +485,10 @@ void SceneThread::draw(
     float x,
     float y,
     float width,
-    float height)
+    float height,
+    uint32_t surface)
 {
-  m_impl->preview.draw(renderer, x, y, width, height);
+  m_impl->preview.draw(renderer, x, y, width, height, surface);
 }
 
 SceneThread::State SceneThread::state() const

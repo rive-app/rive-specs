@@ -148,11 +148,12 @@ public:
   // The two halves of render, for a scene on a thread of its own. That
   // thread records, and is the only one to use importFactory; the host's
   // thread presents what was recorded since it last did, and returns how
-  // many of record's frames that was.
+  // many of record's frames that was. Each surface is a picture of its own.
   void record(
       uint32_t width,
       uint32_t height,
-      const std::function<void(rive::Renderer&)>& draw);
+      const std::function<void(rive::Renderer&)>& draw,
+      uint32_t surface = 0);
   size_t present(evi::Frame*);
   // Takes what was recorded outside a frame, on the recording thread. It
   // holds no draws, so the canvas keeps its picture.
@@ -160,7 +161,13 @@ public:
   // Ends the recording on the thread that made it, for a preview that is
   // destroyed on another.
   void endRecording();
-  void draw(rive::Renderer&, float x, float y, float width, float height);
+  void draw(
+      rive::Renderer&,
+      float x,
+      float y,
+      float width,
+      float height,
+      uint32_t surface = 0);
 
 private:
   struct Impl;

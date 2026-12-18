@@ -184,6 +184,8 @@ public:
       rive::Factory* embeddedFactory = nullptr);
   // What makes the scene's resources, for others that play beside it.
   rive::Factory* importFactory() const { return m_importFactory; }
+  // Where the scene's lines go, for others on its thread.
+  LogSink& log() const { return m_log; }
   void onDestroy();
 
   // True while a deferred session owns frame acquisition, matching
