@@ -16,7 +16,9 @@ its own thread, and later `stop_xr`. There is no window and no activity.
 - A `.riv` to show. `xr_hands.riv` here is ready to use: axes on the floor, a
   cube ahead, and boxes on each tracked hand and controller. Its source is in
   `packages/rive-cli/examples/xr_hands`. Build your own with
-  `rive <dir> --publish`.
+  `rive <dir> --publish`. `packages/rive-cli/examples/xr_basic` is the least
+  a scene can be, one cube with no multisampling and no panel, for telling
+  what the device costs by itself.
 
 ## Build
 
@@ -35,8 +37,9 @@ SPECS_NDK=~/specsndk ./package.sh                  # ships xr_hands.riv
 SPECS_NDK=~/specsndk ./package.sh path/to/file.riv
 ```
 
-This writes `out/rive_xr.spk`, signed with a developer key it makes once at
-`out/dev_key.pem`. The file ships inside the package as `rive_xr.riv`, beside
+This writes `out/<name>.spk`, named after the file and with a package id of
+its own, as `app.rive.xr.xrhands`, so several install side by side. It is
+signed with a developer key it makes once at `out/dev_key.pem`. The file ships inside the package as `rive_xr.riv`, beside
 the library, which is where the player looks for it. Set `RIVE_XR_FILE` on the
 device to load another.
 
@@ -49,12 +52,11 @@ well:
 SPECS_NDK=~/specsndk ./package.sh --aot path/to/file.riv
 ```
 
-This writes `out/rive_xr_aot.spk`, with a `.aot` file per script module
+This writes `out/<name>_aot.spk`, with a `.aot` file per script module
 beside the `.riv`. It needs the `rive` CLI, from `RIVE_CLI` or the `PATH`,
 and its `wamrc` (see `RIVE_WAMRC`). The player's log says which it runs:
-`script tier: aot` or `script tier: interp`. Compiled code has to be mapped
-as executable memory, which we have not yet seen the glasses allow; if they
-refuse, the player falls back to interpreting.
+`script tier: aot` or `script tier: interp`. Should a device refuse the
+compiled code, the player falls back to interpreting.
 
 The script prints the permissions it embedded in the library. Each one has to
 be listed in `spk/manifest.json` too, or the device refuses the package.
@@ -63,9 +65,9 @@ be listed in `spk/manifest.json` too, or the device refuses the package.
 ## Install and run
 
 ```bash
-adb push out/rive_xr.spk /tmp/
-adb shell 'pkg install --filePath /tmp/rive_xr.spk'
-adb shell 'app --appType OPENXR --appId app.rive.xr.debug start'
+adb push out/xr_hands.spk /tmp/
+adb shell 'pkg install --filePath /tmp/xr_hands.spk'
+adb shell 'app --appType OPENXR --appId app.rive.xr.xrhands.debug start'
 adb shell 'journalctl -b --no-pager | grep rive-xr'
 ```
 
@@ -77,13 +79,23 @@ adb shell 'journalctl -b --no-pager | grep rive-xr'
   `stop_xr`.
 - `packages/rive-cli/rive_player`: the player itself.
 
-## Not yet checked on the glasses
+## Reading the frame rate
 
-We build and sign the package but have not run it on a device. Things to look
-at first:
+Every few seconds the player logs a line such as
 
-- The log line `swapchain formats`. We ask for an sRGB swapchain that we write
-  through a plain view. If the runtime refuses that, nothing shows.
-- Colors, since the display is additive: black is transparent.
-- A file that draws both eyes in one pass (multiview).
-- Stopping and starting again.
+    rive-xr: frame time mean 0.87 ms, worst 1.33 ms, of 13.89 ms; waited 12.79 ms; 72.0 fps
+
+The frame time is ours, from the runtime letting a frame start to our
+handing it back. The wait is how long the runtime held us before that. A low
+rate with short frames and long waits is the runtime holding us back, as it
+does when the GPU has not finished the frame before.
+
+## On the glasses
+
+Snap has run these packages on Specs, scripts compiled ahead of time
+included. What is still open:
+
+- Scenes heavier than `xr_basic` run below the display's rate. The log line
+  above is for finding out why.
+- A file that draws both eyes in one pass (multiview) has not been tried.
+- Nor has stopping and starting again.

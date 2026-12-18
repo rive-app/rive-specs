@@ -1,0 +1,9 @@
+name: xr_basic
+main: main
+scripting: wasm
+artboard:
+  width: 960
+  height: 540
+logs:
+  file: build/rive.log
+  problems: build/problems.log
