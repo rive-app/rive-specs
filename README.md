@@ -13,7 +13,10 @@ its own thread, and later `stop_xr`. There is no window and no activity.
   https://docs.lensstudio.com/develop/specs-ndk/downloads. Unpack it with
   `tar -xJf` and point `SPECS_NDK` at the folder.
 - macOS. The NDK's compilers are x86_64 and run under Rosetta on Apple silicon.
-- A `.riv` built with `rive <dir> --publish`.
+- A `.riv` to show. `xr_hands.riv` here is ready to use: axes on the floor, a
+  cube ahead, and boxes on each tracked hand and controller. Its source is in
+  `packages/rive-cli/examples/xr_hands`. Build your own with
+  `rive <dir> --publish`.
 
 ## Build
 
@@ -28,6 +31,7 @@ besides `start_xr` and `stop_xr`.
 ## Package
 
 ```bash
+SPECS_NDK=~/specsndk ./package.sh                  # ships xr_hands.riv
 SPECS_NDK=~/specsndk ./package.sh path/to/file.riv
 ```
 

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Packages out/pkg.so and a .riv as a signed Specs package, out/rive_xr.spk:
-# SPECS_NDK=<ndk root> ./package.sh [--aot] <file.riv>
+# SPECS_NDK=<ndk root> ./package.sh [--aot] [file.riv]
+# Without a file it ships xr_hands.riv, built from rive-cli/examples/xr_hands.
 # With --aot the file's scripts ship compiled too, and the package is
 # out/rive_xr_aot.spk. That needs the rive CLI, RIVE_CLI or the one on the
 # PATH, with its wamrc (see RIVE_WAMRC).
@@ -14,7 +15,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NDK="${SPECS_NDK:?set SPECS_NDK to the Specs NDK root}"
 HOST="$(ls -d "$NDK"/sysroots/x86_64-*/usr/bin | head -1)"
 [ -x "$HOST/spk-cli" ] || { echo "no Specs NDK at $NDK"; exit 1; }
-RIV="${1:?name the .riv to ship}"
+RIV="${1:-$HERE/xr_hands.riv}"
 OUT="$HERE/out"
 STAGE="$OUT/spk_stage"
 
