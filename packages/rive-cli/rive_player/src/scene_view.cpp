@@ -330,6 +330,7 @@ void SceneView::teardownScene()
   m_artboard.reset();
   m_file.reset();
   m_lanePreview.reset();
+  syncPointerLock();
   m_frameTimings = {};
   m_scriptWarning = false;
   // Runs after the import, whose module start the build checks already.
@@ -689,6 +690,8 @@ void SceneView::selectArtboard(size_t index)
   if (m_lanePreview != nullptr)
   {
     m_lanePreview->select(index);
+    m_lanePreview->canLockPointer(m_pointerLockCallback != nullptr);
+    syncPointerLock();
     m_designSize = m_lanePreview->designSize();
     // The next applyViewport sizes it.
     m_lastWidth = 0;
@@ -701,6 +704,7 @@ void SceneView::selectArtboard(size_t index)
     return;
   }
   m_stateMachine.reset();
+  syncPointerLock();
   m_animation.reset();
   m_artboard = m_file->artboardAt(index);
   if (m_artboard == nullptr)
@@ -730,6 +734,7 @@ void SceneView::selectArtboard(size_t index)
     // Events are pushed here, not polled after the advance -- see notify().
     // The registration dies with the instance, which is rebuilt on reload.
     m_stateMachine->addNestedEventListener(this);
+    m_stateMachine->canLockPointer(m_pointerLockCallback != nullptr);
 
     // Bind the artboard's default view model instance so data-bound
     // content and script inputs hydrate.
@@ -2382,6 +2387,7 @@ void SceneView::advanceScene(float elapsed)
     m_replayClock += elapsed;
     m_framesAdvanced++;
     m_lanePreview->advance(elapsed);
+    syncPointerLock();
     if (m_advancedCallback)
     {
       m_advancedCallback(elapsed);
@@ -2421,6 +2427,7 @@ void SceneView::advanceScene(float elapsed)
   if (m_stateMachine != nullptr)
   {
     m_stateMachine->advanceAndApply(elapsed);
+    syncPointerLock();
   }
   else if (m_animation != nullptr)
   {
@@ -2599,6 +2606,75 @@ void SceneView::setCursorRequest(evi::CursorShape shape)
   if (m_cursorCallback)
   {
     m_cursorCallback(shape);
+  }
+}
+
+void SceneView::setPointerLockCallback(std::function<bool(bool)> callback)
+{
+  m_pointerLockCallback = std::move(callback);
+  if (m_lanePreview != nullptr)
+  {
+    m_lanePreview->canLockPointer(m_pointerLockCallback != nullptr);
+  }
+  else if (m_stateMachine != nullptr)
+  {
+    m_stateMachine->canLockPointer(m_pointerLockCallback != nullptr);
+  }
+}
+
+void SceneView::syncPointerLock()
+{
+  const bool wanted = m_lanePreview != nullptr
+                          ? m_lanePreview->pointerLockWanted()
+                          : m_stateMachine != nullptr &&
+                                m_stateMachine->pointerLockState().wanted;
+  if (wanted == m_pointerLocked || !m_pointerLockCallback)
+  {
+    return;
+  }
+  m_pointerLocked = m_pointerLockCallback(wanted) && wanted;
+  if (wanted)
+  {
+    answerPointerLock(m_pointerLocked);
+  }
+}
+
+void SceneView::answerPointerLock(bool locked)
+{
+  if (m_lanePreview != nullptr)
+  {
+    m_lanePreview->pointerLockChanged(locked);
+  }
+  else
+  {
+    m_stateMachine->pointerLockChanged(locked);
+  }
+}
+
+void SceneView::syncDeviceScale(evi::Window* window)
+{
+  if (window == nullptr && !m_embed.active)
+  {
+    return;
+  }
+  Mat2D view = viewTransform(window);
+  Vec2D scale(view.xx(), view.yy());
+  if (m_lanePreview != nullptr)
+  {
+    m_lanePreview->deviceScale(scale);
+  }
+  else
+  {
+    m_stateMachine->deviceScale(scale);
+  }
+}
+
+void SceneView::releasePointerLock()
+{
+  if (m_pointerLocked)
+  {
+    answerPointerLock(false);
+    syncPointerLock();
   }
 }
 
@@ -2811,6 +2887,7 @@ void SceneView::pointerDown(evi::Window* window, const evi::PointerEvent& event)
   if (m_lanePreview != nullptr)
   {
     m_lastPointer = toArtboard(window, event.x, event.y);
+    syncDeviceScale(window);
     m_lanePreview->pointer(
         ArtboardLane::Pointer::down,
         m_lastPointer,
@@ -2819,7 +2896,9 @@ void SceneView::pointerDown(evi::Window* window, const evi::PointerEvent& event)
   else if (m_stateMachine != nullptr)
   {
     m_lastPointer = toArtboard(window, event.x, event.y);
+    syncDeviceScale(window);
     m_stateMachine->pointerDown(m_lastPointer, (int)event.touchIndex);
+    syncPointerLock();
   }
 }
 
@@ -2827,16 +2906,38 @@ void SceneView::pointerMove(evi::Window* window, const evi::PointerEvent& event)
 {
   if (m_lanePreview != nullptr)
   {
-    m_lastPointer = toArtboard(window, event.x, event.y);
-    m_lanePreview->pointer(
-        ArtboardLane::Pointer::move,
-        m_lastPointer,
+    syncDeviceScale(window);
+    if (m_pointerLocked)
+    {
+      m_lanePreview->pointer(
+          ArtboardLane::Pointer::moveRelative,
+          toArtboardDelta(window, event.movementX, event.movementY),
+          (int)event.touchIndex);
+    }
+    else
+    {
+      m_lastPointer = toArtboard(window, event.x, event.y);
+      m_lanePreview->pointer(
+          ArtboardLane::Pointer::move,
+          m_lastPointer,
+          (int)event.touchIndex);
+    }
+  }
+  else if (m_stateMachine != nullptr && m_pointerLocked)
+  {
+    syncDeviceScale(window);
+    m_stateMachine->pointerMoveRelative(
+        toArtboardDelta(window, event.movementX, event.movementY),
+        0.0f,
         (int)event.touchIndex);
+    syncPointerLock();
   }
   else if (m_stateMachine != nullptr)
   {
     m_lastPointer = toArtboard(window, event.x, event.y);
+    syncDeviceScale(window);
     m_stateMachine->pointerMove(m_lastPointer, 0.0f, (int)event.touchIndex);
+    syncPointerLock();
 #ifdef RIVE_CANVAS
     if (m_latencyProbe != nullptr)
     {
@@ -2904,6 +3005,7 @@ void SceneView::pointerExit(evi::Window*)
   else if (m_stateMachine != nullptr)
   {
     m_stateMachine->pointerExit(m_lastPointer);
+    syncPointerLock();
   }
 }
 
@@ -2930,11 +3032,14 @@ void SceneView::pointerUp(evi::Window* window, const evi::PointerEvent& event)
   if (event.kind == evi::PointerKind::mouse)
   {
     m_stateMachine->pointerUp(m_lastPointer);
-    return;
   }
-  // No platform reports a lifted finger leaving, so without the exit here
-  // whatever it last touched would stay hovered by it.
-  liftFinger(m_lastPointer, (int)event.touchIndex);
+  else
+  {
+    // No platform reports a lifted finger leaving, so without the exit here
+    // whatever it last touched would stay hovered by it.
+    liftFinger(m_lastPointer, (int)event.touchIndex);
+  }
+  syncPointerLock();
 }
 
 void SceneView::landFinger(Vec2D position, int pointerId)
@@ -2978,6 +3083,12 @@ bool SceneView::expectsKeyboard()
 
 void SceneView::keyDown(const evi::KeyboardEvent& event)
 {
+  // As in a browser, Escape gives the pointer back.
+  if (m_pointerLocked && event.key == evi::KeyCode::Escape)
+  {
+    releasePointerLock();
+    return;
+  }
   deliverKey(event, true);
 }
 
@@ -3413,6 +3524,10 @@ void SceneView::setFit(Fit fit)
 void SceneView::setPaused(bool paused)
 {
   m_paused = paused;
+  if (paused)
+  {
+    releasePointerLock();
+  }
   syncScriptPlayback();
   if (m_lanePreview != nullptr)
   {

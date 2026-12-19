@@ -21,6 +21,13 @@ X11Context& x11Context();
 // Selection traffic the platform loop forwards. True when the event was
 // clipboard business and needs no further handling.
 bool x11ClipboardHandleEvent(XEvent& event);
+
+// Puts a locked pointer's event back where the pointer froze. No-op while
+// the pointer is free.
+void x11LockedPointerPosition(int& x, int& y);
+// The same for a move, with how far it went in pixels. False for the echo
+// of our own recentering, which is no move at all.
+bool x11LockedPointerMotion(XMotionEvent& event, int& dx, int& dy);
 } // namespace evi
 
 #endif

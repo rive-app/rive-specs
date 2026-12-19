@@ -183,6 +183,8 @@ public:
   /// after onDestroy.
   virtual void onWindowDestroyed(Window* window) {}
   virtual void onWindowFocus(Window* window, bool focused) {}
+  /// The platform took back a lock that setPointerLock had given.
+  virtual void onPointerLockLost(Window* window) {}
   /// Asked on a primary-button press before onPointerDown, in the same
   /// coordinates. Return true to hand the press to the OS as a window
   /// drag; the app then sees no down, move or up for it, and a double

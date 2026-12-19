@@ -31,6 +31,7 @@ int runWayland(
 // here instead of to X11.
 bool waylandActive();
 void waylandSetCursor(CursorShape shape);
+bool waylandSetPointerLock(bool locked);
 std::string waylandClipboardText();
 void waylandSetClipboardText(const std::string& text);
 } // namespace evi

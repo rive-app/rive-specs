@@ -787,7 +787,9 @@ static void eviStartNestedLoopTimer()
       .x = (float)p.x,
       .y = (float)p.y,
       .modifiers = translateModifiers(event.modifierFlags),
-      .timestamp = event.timestamp};
+      .timestamp = event.timestamp,
+      .movementX = (float)event.deltaX,
+      .movementY = (float)event.deltaY};
   s_app->onPointerMove(self.eviWindow, e);
 }
 

@@ -13,6 +13,7 @@
 
 #include "evi/app.hpp"
 #include "evi/backend.hpp"
+#include "evi/cursor.hpp"
 #include "evi/window_host.hpp"
 #include "../held_keys.hpp"
 #include "../icon_resample.hpp"
@@ -268,6 +269,21 @@ static void captureLost(HWND hwnd)
   exitIfOutside(hwnd);
 }
 
+static evi::PointerEvent buttonEvent(
+    HWND hwnd,
+    LPARAM lp,
+    evi::PointerButton button)
+{
+  POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+  evi::lockedPointerPosition(hwnd, &at);
+  const float dpi = s_window->dpiScale();
+  return {
+      .x = (float)at.x / dpi,
+      .y = (float)at.y / dpi,
+      .button = button,
+      .modifiers = currentModifiers()};
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
   if (!s_app)
@@ -400,56 +416,32 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_LBUTTONDOWN:
-    {
       beginButton(hwnd);
-      const float dpi = s_window->dpiScale();
-      evi::PointerEvent e{
-          .x = (float)GET_X_LPARAM(lp) / dpi,
-          .y = (float)GET_Y_LPARAM(lp) / dpi,
-          .button = evi::PointerButton::Left,
-          .modifiers = currentModifiers()};
-      s_app->onPointerDown(s_window, e);
+      s_app->onPointerDown(
+          s_window,
+          buttonEvent(hwnd, lp, evi::PointerButton::Left));
       return 0;
-    }
 
     case WM_LBUTTONUP:
-    {
-      const float dpi = s_window->dpiScale();
-      evi::PointerEvent e{
-          .x = (float)GET_X_LPARAM(lp) / dpi,
-          .y = (float)GET_Y_LPARAM(lp) / dpi,
-          .button = evi::PointerButton::Left,
-          .modifiers = currentModifiers()};
-      s_app->onPointerUp(s_window, e);
+      s_app->onPointerUp(
+          s_window,
+          buttonEvent(hwnd, lp, evi::PointerButton::Left));
       endButton(hwnd);
       return 0;
-    }
 
     case WM_RBUTTONDOWN:
-    {
       beginButton(hwnd);
-      const float dpi = s_window->dpiScale();
-      evi::PointerEvent e{
-          .x = (float)GET_X_LPARAM(lp) / dpi,
-          .y = (float)GET_Y_LPARAM(lp) / dpi,
-          .button = evi::PointerButton::Right,
-          .modifiers = currentModifiers()};
-      s_app->onPointerDown(s_window, e);
+      s_app->onPointerDown(
+          s_window,
+          buttonEvent(hwnd, lp, evi::PointerButton::Right));
       return 0;
-    }
 
     case WM_RBUTTONUP:
-    {
-      const float dpi = s_window->dpiScale();
-      evi::PointerEvent e{
-          .x = (float)GET_X_LPARAM(lp) / dpi,
-          .y = (float)GET_Y_LPARAM(lp) / dpi,
-          .button = evi::PointerButton::Right,
-          .modifiers = currentModifiers()};
-      s_app->onPointerUp(s_window, e);
+      s_app->onPointerUp(
+          s_window,
+          buttonEvent(hwnd, lp, evi::PointerButton::Right));
       endButton(hwnd);
       return 0;
-    }
 
     case WM_MOUSEMOVE:
     {
@@ -460,11 +452,19 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       track.dwFlags = TME_LEAVE;
       track.hwndTrack = hwnd;
       TrackMouseEvent(&track);
+      POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+      POINT movement = {};
+      if (!evi::lockedPointerMove(hwnd, &at, &movement))
+      {
+        return 0;
+      }
       const float dpi = s_window->dpiScale();
       evi::PointerEvent e{
-          .x = (float)GET_X_LPARAM(lp) / dpi,
-          .y = (float)GET_Y_LPARAM(lp) / dpi,
-          .modifiers = currentModifiers()};
+          .x = (float)at.x / dpi,
+          .y = (float)at.y / dpi,
+          .modifiers = currentModifiers(),
+          .movementX = (float)movement.x / dpi,
+          .movementY = (float)movement.y / dpi};
       s_app->onPointerMove(s_window, e);
       return 0;
     }
@@ -480,8 +480,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       return 0;
     }
 
+    case WM_SETFOCUS:
+      s_app->onWindowFocus(s_window, true);
+      break;
+
     case WM_KILLFOCUS:
       s_heldKeys.releaseAll(s_app, s_window);
+      // Whatever the app does, an unfocused window keeps no cursor.
+      evi::setPointerLock(false);
+      s_app->onWindowFocus(s_window, false);
       break;
 
     case WM_SETCURSOR:
@@ -893,6 +900,7 @@ int main(int argc, const char* argv[])
   }
 
   evi::setMainThreadWaker(nullptr);
+  evi::setPointerLock(false);
   app->onDestroy();
   app->setWindowHost(nullptr);
   s_app = nullptr;

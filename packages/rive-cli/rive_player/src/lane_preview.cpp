@@ -361,7 +361,9 @@ void LanePreview::pointer(ArtboardLane::Pointer kind, Vec2D position, int id)
 {
   m_lane->pointer(m_instance, kind, position, id);
   // A move comes most frames and moves no focus: its answer is not waited on.
-  m_inputUnanswered = m_inputUnanswered || kind != ArtboardLane::Pointer::move;
+  m_inputUnanswered = m_inputUnanswered ||
+                      (kind != ArtboardLane::Pointer::move &&
+                       kind != ArtboardLane::Pointer::moveRelative);
 }
 
 bool LanePreview::hits(Vec2D position)

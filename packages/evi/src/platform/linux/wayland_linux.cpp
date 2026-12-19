@@ -52,6 +52,8 @@
 
 #include "wayland/protocols/cursor-shape-v1-client-protocol.h"
 #include "wayland/protocols/fractional-scale-v1-client-protocol.h"
+#include "wayland/protocols/pointer-constraints-unstable-v1-client-protocol.h"
+#include "wayland/protocols/relative-pointer-unstable-v1-client-protocol.h"
 #include "wayland/protocols/text-input-unstable-v3-client-protocol.h"
 #include "wayland/protocols/viewporter-client-protocol.h"
 #include "wayland/protocols/xdg-decoration-unstable-v1-client-protocol.h"
@@ -92,6 +94,13 @@ struct State
   wp_viewporter* viewporter = nullptr;
   wp_cursor_shape_manager_v1* cursorShapeManager = nullptr;
   wp_cursor_shape_device_v1* cursorShapeDevice = nullptr;
+  zwp_pointer_constraints_v1* pointerConstraints = nullptr;
+  zwp_relative_pointer_manager_v1* relativePointerManager = nullptr;
+  // Both live from the ask for a lock until it ends.
+  zwp_locked_pointer_v1* lockedPointer = nullptr;
+  zwp_relative_pointer_v1* relativePointer = nullptr;
+  // The compositor grants the lock some time after the ask, if at all.
+  bool pointerLocked = false;
   zwp_text_input_manager_v3* textInputManager = nullptr;
   zwp_text_input_v3* textInput = nullptr;
   wl_shm* shm = nullptr;
@@ -168,6 +177,15 @@ struct State
   Window* window = nullptr;
 };
 State s;
+
+template <typename T, typename Destroy> void destroy(T*& object, Destroy fn)
+{
+  if (object != nullptr)
+  {
+    fn(object);
+    object = nullptr;
+  }
+}
 
 double now()
 {
@@ -304,7 +322,7 @@ void applyCursor()
   {
     return;
   }
-  if (s.cursorShape == CursorShape::hidden)
+  if (s.cursorShape == CursorShape::hidden || s.pointerLocked)
   {
     wl_pointer_set_cursor(s.pointer, s.pointerSerial, nullptr, 0, 0);
     return;
@@ -469,6 +487,60 @@ PointerButton translateButton(uint32_t button)
   }
 }
 
+void endPointerLock()
+{
+  destroy(s.relativePointer, zwp_relative_pointer_v1_destroy);
+  destroy(s.lockedPointer, zwp_locked_pointer_v1_destroy);
+  s.pointerLocked = false;
+  applyCursor();
+}
+void losePointerLock()
+{
+  if (s.lockedPointer == nullptr)
+  {
+    return;
+  }
+  endPointerLock();
+  if (s.app != nullptr)
+  {
+    s.app->onPointerLockLost(s.window);
+  }
+}
+void onPointerLocked(void*, zwp_locked_pointer_v1*)
+{
+  s.pointerLocked = true;
+  applyCursor();
+}
+void onPointerUnlocked(void*, zwp_locked_pointer_v1*) { losePointerLock(); }
+const zwp_locked_pointer_v1_listener kLockedPointerListener = {
+    onPointerLocked,
+    onPointerUnlocked};
+
+void onRelativeMotion(
+    void*,
+    zwp_relative_pointer_v1*,
+    uint32_t,
+    uint32_t,
+    wl_fixed_t dx,
+    wl_fixed_t dy,
+    wl_fixed_t,
+    wl_fixed_t)
+{
+  if (s.app != nullptr)
+  {
+    s.app->onPointerMove(
+        s.window,
+        PointerEvent{
+            .x = (float)s.pointerX,
+            .y = (float)s.pointerY,
+            .modifiers = modifiers(),
+            .movementX = (float)wl_fixed_to_double(dx),
+            .movementY = (float)wl_fixed_to_double(dy)});
+  }
+}
+const zwp_relative_pointer_v1_listener kRelativePointerListener = {
+    onRelativeMotion};
+
 void onPointerLeave(void*, wl_pointer*, uint32_t, wl_surface*)
 {
   if (s.app != nullptr)
@@ -480,7 +552,8 @@ void onPointerMotion(void*, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y)
 {
   s.pointerX = wl_fixed_to_double(x);
   s.pointerY = wl_fixed_to_double(y);
-  if (s.app != nullptr)
+  // Until a lock is granted both arrive, and onRelativeMotion reports it.
+  if (s.app != nullptr && s.relativePointer == nullptr)
   {
     s.app->onPointerMove(
         s.window,
@@ -833,6 +906,7 @@ void onSeatCapabilities(void*, wl_seat* seat, uint32_t capabilities)
   }
   else if (!hasPointer && s.pointer != nullptr)
   {
+    losePointerLock();
     if (s.cursorShapeDevice != nullptr)
     {
       wp_cursor_shape_device_v1_destroy(s.cursorShapeDevice);
@@ -1129,6 +1203,22 @@ void onGlobal(
         wp_cursor_shape_manager_v1_interface,
         1);
   }
+  else if (is(zwp_pointer_constraints_v1_interface))
+  {
+    s.pointerConstraints = bind<zwp_pointer_constraints_v1>(
+        registry,
+        name,
+        zwp_pointer_constraints_v1_interface,
+        1);
+  }
+  else if (is(zwp_relative_pointer_manager_v1_interface))
+  {
+    s.relativePointerManager = bind<zwp_relative_pointer_manager_v1>(
+        registry,
+        name,
+        zwp_relative_pointer_manager_v1_interface,
+        1);
+  }
   else if (is(zwp_text_input_manager_v3_interface))
   {
     s.textInputManager = bind<zwp_text_input_manager_v3>(
@@ -1350,15 +1440,6 @@ public:
   }
 };
 
-template <typename T, typename Destroy> void destroy(T*& object, Destroy fn)
-{
-  if (object != nullptr)
-  {
-    fn(object);
-    object = nullptr;
-  }
-}
-
 void teardownProtocol()
 {
   for (wl_buffer* buffer : s.iconBuffers)
@@ -1367,6 +1448,8 @@ void teardownProtocol()
   }
   s.iconBuffers.clear();
   destroy(s.textInput, zwp_text_input_v3_destroy);
+  destroy(s.relativePointer, zwp_relative_pointer_v1_destroy);
+  destroy(s.lockedPointer, zwp_locked_pointer_v1_destroy);
   destroy(s.cursorShapeDevice, wp_cursor_shape_device_v1_destroy);
   destroy(s.viewport, wp_viewport_destroy);
   destroy(s.fractionalScale, wp_fractional_scale_v1_destroy);
@@ -1384,6 +1467,8 @@ void teardownProtocol()
   destroy(s.shm, wl_shm_destroy);
   destroy(s.textInputManager, zwp_text_input_manager_v3_destroy);
   destroy(s.cursorShapeManager, wp_cursor_shape_manager_v1_destroy);
+  destroy(s.relativePointerManager, zwp_relative_pointer_manager_v1_destroy);
+  destroy(s.pointerConstraints, zwp_pointer_constraints_v1_destroy);
   destroy(s.viewporter, wp_viewporter_destroy);
   destroy(s.fractionalScaleManager, wp_fractional_scale_manager_v1_destroy);
   destroy(s.decorationManager, zxdg_decoration_manager_v1_destroy);
@@ -1412,6 +1497,43 @@ void waylandSetCursor(CursorShape shape)
   {
     wl_display_flush(s.display);
   }
+}
+
+bool waylandSetPointerLock(bool locked)
+{
+  if (!locked)
+  {
+    endPointerLock();
+  }
+  else if (s.lockedPointer == nullptr)
+  {
+    // Only the shape device can bring back the cursor the lock hides.
+    if (s.pointerConstraints == nullptr ||
+        s.relativePointerManager == nullptr || s.cursorShapeDevice == nullptr ||
+        s.surface == nullptr)
+    {
+      return false;
+    }
+    s.lockedPointer = zwp_pointer_constraints_v1_lock_pointer(
+        s.pointerConstraints,
+        s.surface,
+        s.pointer,
+        nullptr,
+        ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_ONESHOT);
+    zwp_locked_pointer_v1_add_listener(
+        s.lockedPointer,
+        &kLockedPointerListener,
+        nullptr);
+    s.relativePointer = zwp_relative_pointer_manager_v1_get_relative_pointer(
+        s.relativePointerManager,
+        s.pointer);
+    zwp_relative_pointer_v1_add_listener(
+        s.relativePointer,
+        &kRelativePointerListener,
+        nullptr);
+  }
+  wl_display_flush(s.display);
+  return true;
 }
 
 void waylandSetClipboardText(const std::string& text)

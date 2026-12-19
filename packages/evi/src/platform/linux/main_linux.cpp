@@ -830,6 +830,7 @@ static int runX11(
             s_app->onScroll(s_window, pe);
             break;
           }
+          evi::x11LockedPointerPosition(ev.xbutton.x, ev.xbutton.y);
           evi::PointerEvent pe{
               .x = ev.xbutton.x / dpiScale,
               .y = ev.xbutton.y / dpiScale,
@@ -843,6 +844,7 @@ static int runX11(
           float scrollX = 0, scrollY = 0;
           if (wheelDelta(ev.xbutton.button, scrollX, scrollY))
             break;
+          evi::x11LockedPointerPosition(ev.xbutton.x, ev.xbutton.y);
           evi::PointerEvent pe{
               .x = ev.xbutton.x / dpiScale,
               .y = ev.xbutton.y / dpiScale,
@@ -853,10 +855,17 @@ static int runX11(
         }
         case MotionNotify:
         {
+          int dx, dy;
+          if (!evi::x11LockedPointerMotion(ev.xmotion, dx, dy))
+          {
+            break;
+          }
           evi::PointerEvent pe{
               .x = ev.xmotion.x / dpiScale,
               .y = ev.xmotion.y / dpiScale,
-              .modifiers = translateModifiers(ev.xmotion.state)};
+              .modifiers = translateModifiers(ev.xmotion.state),
+              .movementX = dx / dpiScale,
+              .movementY = dy / dpiScale};
           s_app->onPointerMove(s_window, pe);
           break;
         }

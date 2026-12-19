@@ -182,6 +182,10 @@ struct PointerEvent
   // When the platform saw the event, in evi::hostTime() seconds. Zero where
   // the platform does not say.
   double timestamp = 0;
+  // How far a move went, which a locked pointer's position does not show.
+  // Zero where the platform does not say.
+  float movementX = 0;
+  float movementY = 0;
 };
 
 // Incremental pinch zoom, separate from two-finger scroll/pan. Coordinates

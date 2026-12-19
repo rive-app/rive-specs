@@ -78,6 +78,20 @@ public:
   void advance(float seconds);
   void draw(rive::Renderer& renderer);
   void pointer(rive::ArtboardLane::Pointer kind, rive::Vec2D position, int id);
+  void canLockPointer(bool value) { m_lane->canLockPointer(m_instance, value); }
+  // Whether the scene wants the pointer locked, as far as the lane has said.
+  bool pointerLockWanted() const
+  {
+    return !m_stopped && m_lane->answers(m_instance).pointerLockWanted;
+  }
+  void pointerLockChanged(bool locked)
+  {
+    m_lane->pointerLockChanged(m_instance, locked);
+  }
+  void deviceScale(rive::Vec2D scale)
+  {
+    m_lane->deviceScale(m_instance, scale);
+  }
   void scroll(rive::Vec2D position, const rive::ScrollEvent& event, float time);
   void key(
       rive::Key key,

@@ -340,6 +340,12 @@ public:
   }
   evi::CursorShape requestedCursor() const { return m_cursorRequest; }
 
+  // Locks the pointer for a drag or script that asks, and frees it; false
+  // when the platform can't. Without one the scene's asks are refused.
+  void setPointerLockCallback(std::function<bool(bool)> callback);
+  // The user broke out of the lock, or the window lost the pointer.
+  void releasePointerLock();
+
   // Whether a press at a window point lands on something in the scene: a
   // listener target, a text input, a scripted layout's box (scripts get
   // every pointer event and bounds-check themselves, so the box is what
@@ -873,6 +879,13 @@ private:
   std::string m_projectName;
   std::function<void(evi::CursorShape)> m_cursorCallback;
   evi::CursorShape m_cursorRequest = evi::CursorShape::arrow;
+  // Brings the window's pointer lock in line with what the scene wants.
+  void syncPointerLock();
+  void answerPointerLock(bool locked);
+  // Tells the scene how many pixels its units are drawn at.
+  void syncDeviceScale(evi::Window* window);
+  std::function<bool(bool)> m_pointerLockCallback;
+  bool m_pointerLocked = false;
   // What the cursor property resolved to at bind. Looked up again on each
   // poll rather than held as a pointer: the wrapper owning it can be
   // replaced when a nested view model is swapped.

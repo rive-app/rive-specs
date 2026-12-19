@@ -54,4 +54,24 @@ void setCursor(CursorShape shape)
       break;
   }
 }
+
+bool setPointerLock(bool locked)
+{
+  if (![NSThread isMainThread])
+  {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      setPointerLock(locked);
+    });
+    return true;
+  }
+  static bool s_locked = false;
+  if (locked != s_locked)
+  {
+    // hide stacks, so this pair stays apart from setCursor's.
+    locked ? [NSCursor hide] : [NSCursor unhide];
+    CGAssociateMouseAndMouseCursorPosition(!locked);
+    s_locked = locked;
+  }
+  return true;
+}
 } // namespace evi
