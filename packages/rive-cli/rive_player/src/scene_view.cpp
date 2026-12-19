@@ -184,10 +184,7 @@ void SceneView::onCreate(
     // loop already holds it, so a replay thread would only earn
     // EGL_BAD_ACCESS. Decided by the live backend, not by which ore
     // backends were compiled in.
-    // A headset paces and shows each frame itself, so its frames replay
-    // where they are recorded.
-    bool inlineReplay = m_inlineReplay || gc->backend() == evi::Backend::GL ||
-                        DeferredDisplay::xrPresenter() != nullptr;
+    bool inlineReplay = m_inlineReplay || gc->backend() == evi::Backend::GL;
     m_display = std::make_unique<DeferredDisplay>(gc, window, inlineReplay);
     m_display->onReplayFailure([this](const std::string& failure) {
       m_log.appendConsole("", 0, "GPU: " + failure, true);

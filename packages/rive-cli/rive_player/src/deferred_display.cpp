@@ -39,10 +39,15 @@ namespace rive::cli
 namespace
 {
 
+XRPresenter* g_presenter = nullptr;
+
 // Recorded frames the producer may run ahead of the render thread. Beyond
 // this the producer blocks, which is the back-pressure that keeps latency
 // bounded. RIVE_DEFERRED_QUEUE_DEPTH overrides it, for measuring.
 constexpr size_t kMaxQueuedFrames = 2;
+// A headset's frame is recorded for one display time, so a second waiting
+// behind it would only show late.
+constexpr size_t kMaxQueuedHeadsetFrames = 1;
 
 size_t maxQueuedFrames()
 {
@@ -54,16 +59,21 @@ size_t maxQueuedFrames()
       return (size_t)value;
     }
   }
-  return kMaxQueuedFrames;
+  return g_presenter != nullptr ? kMaxQueuedHeadsetFrames : kMaxQueuedFrames;
 }
 
 // Paced by default on Metal on macOS, the one place this has been measured:
 // there it cuts pointer to screen from about 120 ms to about 55-60, and a
 // heavy scene still holds 60 fps with the layer's third drawable. Not on
 // iOS, whose windows report no refresh interval for SceneView to step by.
-// RIVE_DEFERRED_PACED=0 or 1 overrides it either way.
+// RIVE_DEFERRED_PACED=0 or 1 overrides it either way. Never with a headset,
+// whose runtime paces the recording itself.
 bool pacedFor(evi::GraphicsContext* graphics)
 {
+  if (g_presenter != nullptr)
+  {
+    return false;
+  }
   if (const char* paced = getenv("RIVE_DEFERRED_PACED"))
   {
     return strcmp(paced, "0") != 0;
@@ -294,7 +304,24 @@ private:
   float m_latchedFarZ = 1000;
 };
 
-XRPresenter* g_presenter = nullptr;
+// Has a headset open and close its own frame around the replay of ours.
+struct HeadsetReplay
+{
+  HeadsetReplay()
+  {
+    if (g_presenter != nullptr)
+    {
+      g_presenter->beginReplay();
+    }
+  }
+  ~HeadsetReplay()
+  {
+    if (g_presenter != nullptr)
+    {
+      g_presenter->endReplay();
+    }
+  }
+};
 
 // The images the simulated views draw into. Made on first use by whichever
 // thread replays, since only it may reach the device.
@@ -699,8 +726,6 @@ private:
   // laid into each of the headset's own views, which the headset then shows.
   void presentViews(uint32_t drawn, uint32_t kept, bool held)
   {
-    XRHost* host = m_presenter->host();
-    const uint32_t count = host->viewCount();
     // Asked for only once there is 2D content to put in it: an image taken
     // and left empty would still be shown.
     gpu::RenderTarget* own = simulating() && began() ? headsetPanel() : nullptr;
@@ -726,11 +751,11 @@ private:
     uint32_t width = 0;
     uint32_t height = 0;
     m_presenter->viewSize(&width, &height);
-    for (uint32_t i = 0; i < count && m_eyes->panelDrawn; i++)
+    for (uint32_t i = 0; i < m_shown.viewCount && m_eyes->panelDrawn; i++)
     {
       // Asked for only when there is something to draw into it: a view
       // taken and left empty would still be shown.
-      const cmd::XRPanelSight sight(m_shown.panel, host->view(i));
+      const cmd::XRPanelSight sight(m_shown.panel, m_shown.views[i]);
       gpu::RenderTarget* view = sight.shown() ? m_presenter->viewTarget(i)
                                               : nullptr;
       if (view == nullptr)
@@ -972,7 +997,11 @@ struct DeferredDisplay::Impl
       {
         XRHost* host = g_presenter->host();
         cmd::xrPlacePanel(host->panel(), *host, presentedPanelPlaced);
-        shown.viewCount = count;
+        shown.viewCount = std::min(count, 2u);
+        for (uint32_t i = 0; i < shown.viewCount; i++)
+        {
+          shown.views[i] = host->view(i);
+        }
         shown.panel = cmd::xrWorldPanel(
             *host,
             (float)std::max(1u, target->width()) /
@@ -1154,6 +1183,7 @@ struct DeferredDisplay::Impl
       // Inner scope so the sink and the pool's autoreleased drawables
       // and command buffers are gone before drain() can return.
       {
+        HeadsetReplay headset;
         // This thread has no run loop, so autoreleased objects only
         // drain here.
         gpu::ScopedAutoreleasePool pool;
@@ -1387,6 +1417,7 @@ void DeferredDisplay::endRecordAndSubmit()
 {
   if (m_impl->inlineReplay)
   {
+    HeadsetReplay headset;
     WindowFrameSink sink(
         m_impl->graphics,
         m_impl->window,
@@ -1413,6 +1444,10 @@ void DeferredDisplay::endRecordAndSubmit()
   {
     job.probe = m_impl->probe;
     job.probeFrame = m_impl->probe->frameSubmitted(m_impl->recordStart);
+  }
+  if (g_presenter != nullptr)
+  {
+    g_presenter->frameQueued();
   }
   m_impl->submit(std::move(job));
 }
