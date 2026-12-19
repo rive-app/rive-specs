@@ -226,6 +226,13 @@ public:
   /// readback (for offscreen).
   virtual void endFrame(Frame* frame) = 0;
 
+  /// Whether endFrameUndrawn() is supported.
+  virtual bool canEndFrameUndrawn() const { return false; }
+
+  /// End a frame nothing drew into the window with: its commands still run,
+  /// and the window's own picture is left as it was.
+  virtual void endFrameUndrawn(Frame* frame) { endFrame(frame); }
+
   /// Synchronously read back the last rendered frame into dst. Only valid on
   /// offscreen windows with readback enabled. Returns false if not supported.
   /// Pixels are top-left origin, tightly packed, matching the

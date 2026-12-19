@@ -116,15 +116,12 @@ public:
         .currentFrameNumber = vf->currentFrameNumber(),
         .safeFrameNumber = vf->safeFrameNumber(),
     });
-    auto lastAccess = m_renderTarget->targetLastAccess();
     if (!m_readback)
     {
-      // Nobody reads this window, so the frame is not waited for.
-      m_frameSync->endFrame(lastAccess);
-      m_gc->endFrameNumber();
-      m_currentFrame.reset();
+      endFrameUndrawn(frame);
       return;
     }
+    auto lastAccess = m_renderTarget->targetLastAccess();
     // A frame nobody read still holds the synchronizer's one copy.
     if (m_readbackPending)
       m_frameSync->finishPixelRead();
@@ -136,6 +133,16 @@ public:
     m_gc->finishFrames();
     m_currentFrame.reset();
     m_readbackPending = true;
+  }
+
+  bool canEndFrameUndrawn() const override { return !m_readback; }
+
+  // Nobody reads this window, so the frame is not waited for.
+  void endFrameUndrawn(Frame*) override
+  {
+    m_frameSync->endFrame(m_renderTarget->targetLastAccess());
+    m_gc->endFrameNumber();
+    m_currentFrame.reset();
   }
 
   bool readPixels(uint8_t* dst, size_t dstSize) override

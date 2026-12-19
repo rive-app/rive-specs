@@ -670,7 +670,20 @@ public:
     }
   }
 
-  void present() { m_window->endFrame(m_frame); }
+  void present()
+  {
+    if (m_undrawn)
+    {
+      m_window->endFrameUndrawn(m_frame);
+    }
+    else
+    {
+      m_window->endFrame(m_frame);
+    }
+  }
+
+  // Whether the window frame is open and has to be closed.
+  bool owesPresent() const { return began() || m_undrawn; }
 
   // Stamps the frame's drawable with the probe and has the window report
   // when it is shown.
@@ -786,13 +799,17 @@ private:
       renderContext()->flush(flush);
       drawn |= 1u << i;
     }
-    // The window's own frame still has to be opened and submitted: it
-    // carries the commands for everything above.
+    // The window's own frame still has to be submitted: it carries the
+    // commands for everything above. Nobody sees its picture.
     if (m_screenRenderer == nullptr || simulating())
     {
-      beginFrame(true, m_clearColor);
+      m_undrawn = m_window->canEndFrameUndrawn();
+      if (!m_undrawn)
+      {
+        beginFrame(true, m_clearColor);
+      }
     }
-    if (!began())
+    if (!began() && !m_undrawn)
     {
       beginScreenFrame(m_target);
     }
@@ -852,6 +869,7 @@ private:
   SimulatedFrame m_shown;
   uint64_t m_target;
   uint32_t m_clearColor;
+  bool m_undrawn = false;
   // Null for a picture taken beside a real headset, which is drawn flat.
   XRPresenter* m_presenter;
   gpu::RenderTarget* m_headsetPanel = nullptr;
@@ -1201,7 +1219,7 @@ struct DeferredDisplay::Impl
         }
         replayer.replayFrame(frame, sink);
         sink.showEyes(replayer.replayedOutputs(), replayer.outputsHeld());
-        if (!sink.began())
+        if (!sink.owesPresent())
         {
           // An empty frame (e.g. no artboard yet) still owes the
           // window its clear and present.
@@ -1220,7 +1238,7 @@ struct DeferredDisplay::Impl
             }
           }
         }
-        if (sink.began())
+        if (sink.owesPresent())
         {
           // Stamped before present, which commits the frame and may have
           // it reported shown before it returns.
