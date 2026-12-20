@@ -58,6 +58,18 @@ and its `wamrc` (see `RIVE_WAMRC`). The player's log says which it runs:
 `script tier: aot` or `script tier: interp`. Should a device refuse the
 compiled code, the player falls back to interpreting.
 
+### Drawing on one thread
+
+The player records a frame on one thread and draws it on another, so the two
+overlap. To package a file that does both on one thread instead:
+
+```bash
+SPECS_NDK=~/specsndk ./package.sh --inline path/to/file.riv
+```
+
+This writes `out/<name>_inline.spk`. It is slower, and is there for telling
+whether a problem comes from the second thread.
+
 The script prints the permissions it embedded in the library. Each one has to
 be listed in `spk/manifest.json` too, or the device refuses the package.
 `FOUND_TRACKERS` is what gives the player hand tracking.

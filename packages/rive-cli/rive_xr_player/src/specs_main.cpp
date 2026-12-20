@@ -23,6 +23,7 @@
 #include <dlfcn.h>
 #include <string>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 extern bool loadResourcesSync(evi::App* app);
@@ -86,6 +87,11 @@ void show()
   auto app = evi_make_app();
   const std::string riv = "--riv=" + filePath();
   std::vector<const char*> args = {riv.c_str()};
+  // A package can ask for one thread, should the glasses mind two.
+  if (access((packageFolder() + "inline").c_str(), F_OK) == 0)
+  {
+    args.push_back("--inline");
+  }
   if (!app->onArgs(rive::Span<const char*>(args.data(), args.size())) ||
       !loadResourcesSync(app.get()))
   {
