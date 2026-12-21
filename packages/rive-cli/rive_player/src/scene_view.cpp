@@ -40,6 +40,7 @@
 #include "rive/assets/image_asset.hpp"
 #include "rive/nested_artboard.hpp"
 #include "rive/artboard_component_list.hpp"
+#include "rive/renderer/ore/ore_context.hpp"
 #include "rive/renderer/render_context.hpp"
 #include "rive/renderer/rive_renderer.hpp"
 #include "rive/viewmodel/runtime/viewmodel_instance_boolean_runtime.hpp"
@@ -186,6 +187,10 @@ void SceneView::onCreate(
     // backends were compiled in.
     bool inlineReplay = m_inlineReplay || gc->backend() == evi::Backend::GL;
     m_display = std::make_unique<DeferredDisplay>(gc, window, inlineReplay);
+    if (m_followGpuFrames)
+    {
+      m_display->followGpuFrames();
+    }
     m_display->onReplayFailure([this](const std::string& failure) {
       m_log.appendConsole("", 0, "GPU: " + failure, true);
     });
@@ -221,6 +226,7 @@ void SceneView::onDestroy()
   }
 #endif
   teardownScene();
+  m_frameTarget.reset();
   if (m_overlay != nullptr)
   {
     m_overlay->releaseResources();
@@ -1285,6 +1291,18 @@ bool SceneView::render(
   return true;
 }
 
+bool SceneView::captureNextGpuFrame(
+    std::function<void(ore::cmd::OreCapture)> done)
+{
+#ifdef RIVE_CANVAS
+  if (m_display != nullptr)
+  {
+    return m_display->captureNextGpuFrame(std::move(done));
+  }
+#endif
+  return false;
+}
+
 bool SceneView::screenshot(
     const std::string& path,
     uint32_t width,
@@ -1437,13 +1455,134 @@ bool SceneView::debugFrame(evi::Window* target, double elapsed)
   return renderOffscreen(target, 1.0f, 0);
 }
 
-static double benchPercentile(std::vector<double>& sorted, double p)
+bool SceneView::timeFrames(
+    evi::Window* target,
+    uint32_t frames,
+    bool gpuTimes,
+    MeasuredFrames& measured)
 {
-  size_t index = (size_t)(p * (double)(sorted.size() - 1));
-  return sorted[index];
+  measured.advanceMs.assign(frames, 0.0);
+  measured.renderMs.assign(frames, 0.0);
+  // A headless frame replays on this thread, which is where the context
+  // resolves the timings.
+  std::vector<std::map<std::string, double>>& gpuMs = measured.gpuMs;
+  gpuMs.assign(gpuTimes ? frames : 0, {});
+#ifdef RIVE_CANVAS
+  auto* ore = gpuTimes ? static_cast<ore::Context*>(m_gc->oreContextPtr())
+                       : nullptr;
+  if (ore != nullptr)
+  {
+    ore->setGpuPassTimingSink(
+        [&gpuMs](
+            uint64_t frame,
+            const std::vector<ore::Context::GpuPassTiming>& passes) {
+          // Tagged from 1; 0 is a frame from before the timed ones.
+          if (frame == 0 || frame > gpuMs.size())
+          {
+            return;
+          }
+          for (const auto& pass : passes)
+          {
+            gpuMs[frame - 1][pass.label] += pass.milliseconds;
+          }
+        });
+    ore->setGpuProfiling(true);
+  }
+#endif
+  const float step = 1.0f / 60.0f;
+  bool ok = true;
+  using clock = std::chrono::steady_clock;
+  for (uint32_t i = 0; i < frames && ok; i++)
+  {
+#ifdef RIVE_CANVAS
+    if (ore != nullptr)
+    {
+      ore->setGpuProfileTag(i + 1);
+    }
+#endif
+    auto t0 = clock::now();
+    advanceScene(step);
+    auto t1 = clock::now();
+    ok = renderOffscreen(target, 1.0f);
+    auto t2 = clock::now();
+    measured.advanceMs[i] = std::chrono::duration<double, std::milli>(t1 - t0)
+                                .count();
+    measured.renderMs[i] = std::chrono::duration<double, std::milli>(t2 - t1)
+                               .count();
+  }
+#ifdef RIVE_CANVAS
+  if (ore != nullptr)
+  {
+    ore->flushGpuPassTimings();
+    ore->setGpuProfiling(false);
+    ore->setGpuProfileTag(0);
+    ore->setGpuPassTimingSink(nullptr);
+  }
+#endif
+  return ok;
 }
 
-bool SceneView::bench(uint32_t frames)
+evi::Window* SceneView::frameTarget(uint32_t width, uint32_t height)
+{
+  if (m_gc == nullptr || m_artboard == nullptr)
+  {
+    return nullptr;
+  }
+  if (width == 0 || height == 0)
+  {
+    width = (uint32_t)m_artboard->width();
+    height = (uint32_t)m_artboard->height();
+  }
+  if (width == 0 || height == 0)
+  {
+    return nullptr;
+  }
+  applyViewport(width, height, 1.0f);
+  if (m_frameTarget == nullptr || m_frameTarget->width() != width ||
+      m_frameTarget->height() != height)
+  {
+    evi::OffscreenWindowDesc desc;
+    desc.width = width;
+    desc.height = height;
+    desc.readback = false;
+    m_frameTarget = m_gc->createOffscreenWindow(desc);
+  }
+  return m_frameTarget.get();
+}
+
+bool SceneView::drawFrames(
+    uint32_t frames,
+    uint32_t width,
+    uint32_t height,
+    MeasuredFrames* measured)
+{
+  evi::Window* target = frameTarget(width, height);
+  if (target == nullptr)
+  {
+    return false;
+  }
+  if (measured != nullptr)
+  {
+    return timeFrames(target, frames, /*gpuTimes=*/true, *measured);
+  }
+  for (uint32_t i = 0; i < frames; i++)
+  {
+    advanceScene(1.0f / 60.0f);
+    if (!renderOffscreen(target, 1.0f))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool SceneView::drawFrame(uint32_t width, uint32_t height)
+{
+  evi::Window* target = frameTarget(width, height);
+  return target != nullptr && renderOffscreen(target, 1.0f);
+}
+
+bool SceneView::bench(uint32_t frames, bool gpuTimes)
 {
   if (m_gc == nullptr || m_artboard == nullptr || frames == 0)
   {
@@ -1467,6 +1606,10 @@ bool SceneView::bench(uint32_t frames)
   const float step = 1.0f / 60.0f;
   // Long enough for async decodes to land and steady state to settle.
   constexpr uint32_t kWarmupFrames = 300;
+  // For whoever attaches a profiler: the build is over from here on.
+  m_log.appendSystem(
+      "bench: drawing " + std::to_string(kWarmupFrames) +
+      " warm-up frames, then timing " + std::to_string(frames));
   for (uint32_t i = 0; i < kWarmupFrames; i++)
   {
     advanceScene(step);
@@ -1489,55 +1632,64 @@ bool SceneView::bench(uint32_t frames)
   }
 #endif
   uint32_t pagesBefore = wasmPages();
-  std::vector<double> advanceMs(frames);
-  std::vector<double> renderMs(frames);
-  using clock = std::chrono::steady_clock;
-  for (uint32_t i = 0; i < frames; i++)
+  MeasuredFrames measured;
+  if (!timeFrames(target.get(), frames, gpuTimes, measured))
   {
-    auto t0 = clock::now();
-    advanceScene(step);
-    auto t1 = clock::now();
-    if (!renderOffscreen(target.get(), 1.0f))
-    {
-      m_log.appendSystem("bench: offscreen render failed mid-run");
-      return false;
-    }
-    auto t2 = clock::now();
-    advanceMs[i] = std::chrono::duration<double, std::milli>(t1 - t0).count();
-    renderMs[i] = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    m_log.appendSystem("bench: offscreen render failed mid-run");
+    return false;
   }
   uint32_t pagesAfter = wasmPages();
 
-  for (std::vector<double>* series : {&advanceMs, &renderMs})
+  char line[512];
+  for (const std::vector<double>* series :
+       {&measured.advanceMs, &measured.renderMs})
   {
-    double sum = 0.0;
-    for (double ms : *series)
-    {
-      sum += ms;
-    }
-    std::sort(series->begin(), series->end());
-    char line[256];
+    Spread spread = spreadOf(*series);
     snprintf(
         line,
         sizeof(line),
         "bench %s: mean %.3fms p50 %.3fms p95 %.3fms max %.3fms",
-        series == &advanceMs ? "advance" : "render",
-        sum / (double)frames,
-        benchPercentile(*series, 0.5),
-        benchPercentile(*series, 0.95),
-        series->back());
+        series == &measured.advanceMs ? "advance" : "render",
+        spread.mean,
+        spread.p50,
+        spread.p95,
+        spread.max);
     m_log.appendSystem(line);
   }
-  char memory[128];
   snprintf(
-      memory,
-      sizeof(memory),
+      line,
+      sizeof(line),
       "bench memory: %u -> %u wasm pages (%+d) over %u frames",
       pagesBefore,
       pagesAfter,
       (int)pagesAfter - (int)pagesBefore,
       frames);
-  m_log.appendSystem(memory);
+  m_log.appendSystem(line);
+  if (!gpuTimes)
+  {
+    return true;
+  }
+  auto passes = gpuPassSpreads(measured.gpuMs);
+  if (passes.empty())
+  {
+    m_log.appendSystem(
+        "bench gpu: no pass was timed; the scripts drew none, or this "
+        "backend does not time passes");
+  }
+  // The low percentile is the pass with the GPU at full clock, which is what
+  // compares between runs.
+  for (const auto& pass : passes)
+  {
+    snprintf(
+        line,
+        sizeof(line),
+        "bench gpu %s: p10 %.3fms p50 %.3fms over %zu frames",
+        pass.first.c_str(),
+        pass.second.p10,
+        pass.second.p50,
+        pass.second.count);
+    m_log.appendSystem(line);
+  }
   return true;
 }
 

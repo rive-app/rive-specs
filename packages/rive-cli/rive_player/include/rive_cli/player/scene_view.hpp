@@ -1,6 +1,7 @@
 #ifndef _RIVE_CLI_SCENE_VIEW_HPP_
 #define _RIVE_CLI_SCENE_VIEW_HPP_
 
+#include "rive_cli/player/frame_stats.hpp"
 #include "rive_cli/player/log_sink.hpp"
 
 #include "evi/cursor.hpp"
@@ -57,6 +58,11 @@ class ViewModelInstanceRuntime;
 class ViewModelInstanceStringRuntime;
 struct ProcessorFormat;
 } // namespace rive
+
+namespace rive::ore::cmd
+{
+struct OreCapture;
+}
 
 namespace rive::cli
 {
@@ -246,6 +252,14 @@ public:
   // Offscreen debug helper only, on its runtime/graphics owner thread.
   bool debugFrame(evi::Window* target, double elapsed);
 
+  // Before onCreate: follow the GPU work of every frame, so one can be
+  // captured.
+  void followGpuFrames() { m_followGpuFrames = true; }
+  // Hands `done` the GPU work of the next frame rendered, on the thread that
+  // replays it. False where frames are not followed.
+  bool captureNextGpuFrame(
+      std::function<void(rive::ore::cmd::OreCapture)> done);
+
   // Replaces the bytes of the loaded file's blob asset `name`, as an editor
   // keeps a blob live from its source file; scripts see the change through
   // Context.blobVersion. False when the file has no such blob.
@@ -284,8 +298,21 @@ public:
 
   // Headless timing loop: warms up, then times each frame's advance and
   // offscreen render separately and reports wasm memory growth across the
-  // run, for comparing script runtimes.
-  bool bench(uint32_t frames);
+  // run, for comparing script runtimes. `gpuTimes` also reports the GPU
+  // time of each pass the scripts draw, by label, where the backend times
+  // passes.
+  bool bench(uint32_t frames, bool gpuTimes = false);
+
+  // Steps and draws frames back to back into an offscreen target with no
+  // readback, at width by height or the artboard's own size for zero.
+  // `measured` takes what each frame cost, GPU passes included.
+  bool drawFrames(
+      uint32_t frames,
+      uint32_t width,
+      uint32_t height,
+      MeasuredFrames* measured = nullptr);
+  // Draws the scene as it stands, once, the same way.
+  bool drawFrame(uint32_t width, uint32_t height);
 
   // Total linear memory across the file's wasm script modules, in pages.
   uint32_t wasmPages() const;
@@ -746,6 +773,16 @@ private:
       evi::Window* target,
       float scale,
       uint32_t clearColor = 0xFF1D1D1D);
+  // Steps and draws frames into target, timing each one's advance and
+  // render and, when asked, its GPU passes. False once a render fails.
+  bool timeFrames(
+      evi::Window* target,
+      uint32_t frames,
+      bool gpuTimes,
+      MeasuredFrames& measured);
+  // The target drawFrames draws into, laid out to match.
+  evi::Window* frameTarget(uint32_t width, uint32_t height);
+  std::unique_ptr<evi::Window> m_frameTarget;
   void applyDataOverrides(rive::ViewModelInstanceRuntime* runtime);
   // Writes path on the bound instance, or on a global under
   // "globals/<name>/", the spelling the data dump writes. Returns why not.
@@ -768,6 +805,7 @@ private:
 
   LogSink& m_log;
   bool m_inlineReplay;
+  bool m_followGpuFrames = false;
   bool m_paused = false;
   bool m_isolated = false;
   bool m_processOnly = false;

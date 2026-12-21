@@ -25,6 +25,11 @@ class Factory;
 class Renderer;
 } // namespace rive
 
+namespace rive::ore::cmd
+{
+struct OreCapture;
+}
+
 namespace rive::cli
 {
 
@@ -124,6 +129,15 @@ public:
       uint32_t clearColor,
       const std::function<void(rive::Renderer*)>& record,
       bool views = false);
+
+  // Follows the GPU work of every frame from here on, so one can be
+  // captured. Call before the first frame.
+  void followGpuFrames();
+  // Hands `done` the GPU work of the next frame replayed, with what it
+  // takes to recreate everything live when it began, on the thread that
+  // replays it. False where frames are not followed.
+  bool captureNextGpuFrame(
+      std::function<void(rive::ore::cmd::OreCapture)> done);
 
 private:
   struct Impl;

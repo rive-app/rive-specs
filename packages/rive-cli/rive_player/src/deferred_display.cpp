@@ -1276,6 +1276,7 @@ struct DeferredDisplay::Impl
   bool inlineReplay;
   cmd::DeferredInlineHost host;
   cmd::DeferredReplayer threadedReplayer;
+  std::unique_ptr<ore::cmd::OreCaptureTap> gpuTap;
 
   // UI thread only; each queued frame carries its own copy.
   std::shared_ptr<LatencyProbe> probe;
@@ -1491,6 +1492,23 @@ void DeferredDisplay::setLatencyProbe(std::shared_ptr<LatencyProbe> probe)
   {
     m_impl->probe = std::move(probe);
   }
+}
+
+void DeferredDisplay::followGpuFrames()
+{
+  m_impl->gpuTap = std::make_unique<ore::cmd::OreCaptureTap>();
+  m_impl->replayer().setOreCaptureTap(m_impl->gpuTap.get());
+}
+
+bool DeferredDisplay::captureNextGpuFrame(
+    std::function<void(ore::cmd::OreCapture)> done)
+{
+  if (m_impl->gpuTap == nullptr)
+  {
+    return false;
+  }
+  m_impl->gpuTap->request(std::move(done));
+  return true;
 }
 
 bool DeferredDisplay::capture(
