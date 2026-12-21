@@ -54,6 +54,8 @@ public:
 
   /// Every resource a recorded draw names must come from here.
   rive::Factory* factory() { return &m_session; }
+  /// The same, for what records another recorder's frames into it.
+  rive::cmd::DeferredSession& session() { return m_session; }
 
   /// False while the window has nowhere to show a frame, and then playback
   /// wakes the main thread once it has. Callers skip the window's tick

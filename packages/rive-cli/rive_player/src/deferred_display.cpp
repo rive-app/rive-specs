@@ -11,6 +11,8 @@
 #include "rive/renderer/cmd/deferred_host.hpp"
 #include "rive/renderer/cmd/deferred_replayer.hpp"
 #include "rive/renderer/cmd/deferred_session.hpp"
+#include "rive/renderer/cmd/stream_splice.hpp"
+#include "rive/renderer/cmd/threaded_scene.hpp"
 #include "rive/renderer/render_context.hpp"
 #include "rive/renderer/render_canvas.hpp"
 #include "rive/renderer/render_context_impl.hpp"
@@ -1709,12 +1711,29 @@ struct DeferredPreview::Impl
     rcp<gpu::RenderCanvas> canvas;
     bool ready = false;
   };
-  explicit Impl(evi::GraphicsContext* gc) : graphics(gc), caps(oreCapsOf(gc)) {}
+  Impl(evi::GraphicsContext* gc, bool splice)
+      : graphics(gc)
+      , caps(oreCapsOf(gc))
+  {
+#ifdef RIVE_SPLICED_SCENES
+    auto* presenter = gc->deferredPresenter();
+    if (!splice || presenter == nullptr)
+      return;
+    host = &presenter->session();
+    caps = cmd::SplicedScene::capsOf(*host);
+    offscreen = cmd::SplicedScene::offscreenOf(*host);
+    stream = std::make_unique<cmd::SplicedStream>(*host);
+#endif
+  }
   ~Impl()
   {
     // Playback may be replaying into the canvas, out of the replayer.
     if (auto* presenter = graphics->deferredPresenter())
       presenter->drain();
+#ifdef RIVE_SPLICED_SCENES
+    if (stream)
+      stream->release();
+#endif
   }
   // A recording stays with the thread that starts it, so the first to ask
   // makes the session.
@@ -1723,6 +1742,17 @@ struct DeferredPreview::Impl
     if (!session)
     {
       session = std::make_unique<cmd::DeferredSession>(caps);
+#ifdef RIVE_SPLICED_SCENES
+      if (host != nullptr)
+      {
+        // As a lane's: the window's session replays what this records.
+        session->replaysOnHost(
+            offscreen.canvases != 0,
+            offscreen.layerMasks != 0);
+        renderer = session->makeScreenRenderer();
+        return *session;
+      }
+#endif
       session->bindRenderContext(graphics->renderContext());
       session->acquireScreenTarget();
     }
@@ -1731,6 +1761,25 @@ struct DeferredPreview::Impl
   evi::GraphicsContext* graphics;
   ore::ReplayCaps caps;
   std::unique_ptr<cmd::DeferredSession> session;
+#ifdef RIVE_SPLICED_SCENES
+  struct Spliced
+  {
+    cmd::SplicedFrame frame;
+    size_t records;
+  };
+  // The window's session, when what is recorded goes into its stream.
+  cmd::DeferredSession* host = nullptr;
+  cmd::SceneBody::Offscreen offscreen = {};
+  // The recording thread's own: what it draws with, and the surfaces of the
+  // frame it has open.
+  std::unique_ptr<cmd::DeferredRenderer> renderer;
+  std::vector<uint32_t> groups;
+  // Ended and yet to be presented, in order. Under the mutex.
+  std::vector<Spliced> frames;
+  // The showing thread's own. The path is a unit square of the host's.
+  std::unique_ptr<cmd::SplicedStream> stream;
+  rcp<RenderPath> clip;
+#endif
   // Recorded and yet to be presented, in order.
   std::mutex mutex;
   std::vector<Recorded> recorded;
@@ -1744,10 +1793,28 @@ struct DeferredPreview::Impl
   std::vector<Surface> surfaces;
 };
 
-DeferredPreview::DeferredPreview(evi::GraphicsContext* gc)
-    : m_impl(std::make_unique<Impl>(gc))
+DeferredPreview::DeferredPreview(evi::GraphicsContext* gc, bool splice)
+    : m_impl(std::make_unique<Impl>(gc, splice))
 {}
 DeferredPreview::~DeferredPreview() = default;
+
+bool DeferredPreview::spliced() const
+{
+#ifdef RIVE_SPLICED_SCENES
+  return m_impl->host != nullptr;
+#else
+  return false;
+#endif
+}
+
+bool DeferredPreview::takes() const
+{
+#ifdef RIVE_SPLICED_SCENES
+  return m_impl->host != nullptr && !m_impl->stream->drawn();
+#else
+  return false;
+#endif
+}
 Factory* DeferredPreview::importFactory() { return &m_impl->recording(); }
 
 void DeferredPreview::render(
@@ -1766,10 +1833,24 @@ void DeferredPreview::record(
     uint32_t width,
     uint32_t height,
     const std::function<void(Renderer&)>& draw,
-    uint32_t surface)
+    uint32_t surface,
+    float scale)
 {
   auto& p = *m_impl;
   auto& session = p.recording();
+#ifdef RIVE_SPLICED_SCENES
+  if (p.host != nullptr)
+  {
+    // A top level save to restore run is what tells a surface's draws from
+    // the next one's.
+    p.renderer->save();
+    p.renderer->placeUnder(Mat2D::fromScale(scale, scale));
+    draw(*p.renderer);
+    p.renderer->restore();
+    p.groups.push_back(surface);
+    return;
+  }
+#endif
   session.oreContext().setTarget(
       ore::Context::TargetDesc::color8(width, height, false));
   session.recordOreReplayMarker();
@@ -1782,10 +1863,26 @@ void DeferredPreview::record(
   p.recorded.push_back(std::move(taken));
 }
 
+void DeferredPreview::endFrame()
+{
+#ifdef RIVE_SPLICED_SCENES
+  auto& p = *m_impl;
+  if (p.host == nullptr || p.groups.empty())
+    return;
+  Impl::Spliced taken{cmd::takeSplicedFrame(*p.session), p.groups.size()};
+  taken.frame.groups = std::move(p.groups);
+  p.groups.clear();
+  std::lock_guard<std::mutex> lock(p.mutex);
+  p.frames.push_back(std::move(taken));
+#endif
+}
+
 void DeferredPreview::flush()
 {
   auto& p = *m_impl;
-  if (p.session == nullptr || !p.session->recordedThisFrame())
+  // Spliced, what was recorded outside a frame goes with the next: a frame
+  // with no draws would take the window's picture away.
+  if (spliced() || p.session == nullptr || !p.session->recordedThisFrame())
     return;
   Impl::Recorded
       taken{cmd::takeFrame(*p.session), p.width, p.height, false, p.surface};
@@ -1793,11 +1890,38 @@ void DeferredPreview::flush()
   p.recorded.push_back(std::move(taken));
 }
 
-void DeferredPreview::endRecording() { m_impl->session.reset(); }
+void DeferredPreview::endRecording()
+{
+#ifdef RIVE_SPLICED_SCENES
+  m_impl->renderer.reset();
+#endif
+  m_impl->session.reset();
+}
 
 size_t DeferredPreview::present(evi::Frame* frame)
 {
   auto& p = *m_impl;
+#ifdef RIVE_SPLICED_SCENES
+  if (p.host != nullptr)
+  {
+    // A frame changes what the one before drew, so it waits for the window's
+    // next once the window's frame holds draws of that one.
+    if (p.stream->drawn())
+      return 0;
+    std::vector<Impl::Spliced> frames;
+    {
+      std::lock_guard<std::mutex> lock(p.mutex);
+      frames.swap(p.frames);
+    }
+    size_t records = 0;
+    for (const Impl::Spliced& next : frames)
+    {
+      p.stream->submit(next.frame);
+      records += next.records;
+    }
+    return records;
+  }
+#endif
   std::vector<Impl::Recorded> recorded;
   {
     std::lock_guard<std::mutex> lock(p.mutex);
@@ -1855,6 +1979,28 @@ void DeferredPreview::draw(
     float height,
     uint32_t surface)
 {
+#ifdef RIVE_SPLICED_SCENES
+  if (auto& p = *m_impl; p.host != nullptr)
+  {
+    if (width <= 0 || height <= 0)
+      return;
+    if (p.clip == nullptr)
+    {
+      RawPath square;
+      square.addRect({0, 0, 1, 1});
+      p.clip = p.host->makeRenderPath(square, FillRule::nonZero);
+    }
+    // Where it is asked and no larger, at the size it was drawn for.
+    renderer.save();
+    renderer.translate(x, y);
+    renderer.scale(width, height);
+    renderer.clipPath(p.clip.get());
+    renderer.scale(1 / width, 1 / height);
+    p.stream->draw(renderer, surface);
+    renderer.restore();
+    return;
+  }
+#endif
   if (surface >= m_impl->surfaces.size())
     return;
   const auto& [canvas, ready] = m_impl->surfaces[surface];

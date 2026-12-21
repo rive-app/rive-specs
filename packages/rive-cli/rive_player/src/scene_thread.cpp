@@ -89,6 +89,8 @@ struct SceneThread::Impl
   using Task = std::function<void(SceneView&)>;
   // A debugger's scripts are slow, and some run on with no budget.
   static constexpr std::chrono::milliseconds kPatience{16};
+  // How long a window's frame waits for a spliced one it asked for.
+  static constexpr std::chrono::milliseconds kCatchUp{6};
 
   // The frame the showing thread wants next. One at most waits: asked again
   // before the scene gets to it, the time adds up and the newer box wins.
@@ -111,12 +113,13 @@ struct SceneThread::Impl
       evi::GraphicsContext* gc,
       LogSink& sink,
       Companion* companion,
-      const char* name)
+      const char* name,
+      bool splice)
       : graphics(gc)
       , sink(sink)
       , companion(companion)
       , name(name)
-      , preview(gc)
+      , preview(gc, splice)
       , thread(LaneThread::start([this] { loop(); }))
   {}
 
@@ -227,6 +230,7 @@ struct SceneThread::Impl
       std::deque<Task> ready;
       std::vector<Wanted> frame;
       uint64_t taken, frames;
+      std::chrono::steady_clock::time_point woke;
       bool flushing;
       {
         std::unique_lock<std::mutex> lock(mutex);
@@ -240,6 +244,7 @@ struct SceneThread::Impl
         ready.swap(tasks);
         taken = posted;
         frames = asked;
+        woke = std::chrono::steady_clock::now();
         frame.swap(wanted);
         wants = false;
         flushing = std::exchange(flush, false);
@@ -258,6 +263,9 @@ struct SceneThread::Impl
           continue;
         if (surface < frame.size())
           frame[surface].elapsed = 0;
+        // A panel's surface shows again once the panel there now asks.
+        if (surface != 0 && surface < shown.size())
+          shown[surface].pending = false;
         std::lock_guard<std::mutex> lock(mutex);
         if (surface < wanted.size())
           wanted[surface].elapsed = 0;
@@ -268,9 +276,22 @@ struct SceneThread::Impl
         if (!frame[surface].pending)
           continue;
         recording = true;
-        record(scene, surface, frame[surface], frames);
+        slot(shown, surface) = frame[surface];
       }
-      if (!recording && flushing)
+      for (uint32_t surface = 0; recording && surface < shown.size(); surface++)
+      {
+        const bool asked = surface < frame.size() && frame[surface].pending;
+        // Spliced, one frame holds every surface's draws, so a surface that
+        // changed has the others drawn again as they are.
+        if (!asked && !(preview.spliced() && shown[surface].pending))
+          continue;
+        if (!asked)
+          shown[surface].elapsed = 0;
+        record(scene, surface, shown[surface], frames);
+      }
+      if (recording)
+        preview.endFrame();
+      else if (flushing)
         preview.flush();
       scene.drainConsole();
       State told;
@@ -284,6 +305,9 @@ struct SceneThread::Impl
       state.wantsKeyboard = told.wantsKeyboard;
       finished = taken;
       drawn = frames;
+      // A turn this short is worth the showing thread's wait again.
+      if (recording && std::chrono::steady_clock::now() - woke <= kCatchUp)
+        late = false;
     }
   }
 
@@ -309,7 +333,9 @@ struct SceneThread::Impl
         height,
         [&](Renderer& renderer) {
           renderer.save();
-          renderer.scale(frame.scale, frame.scale);
+          // Spliced, the window's own scale is what it is drawn under.
+          if (!preview.spliced())
+            renderer.scale(frame.scale, frame.scale);
           renderer.translate(-frame.box.minX, -frame.box.minY);
           Picture picture{serial, frame.box};
           if (stage)
@@ -326,7 +352,32 @@ struct SceneThread::Impl
           std::lock_guard<std::mutex> lock(mutex);
           pictures.push_back({surface, std::move(picture)});
         },
-        surface);
+        surface,
+        frame.scale);
+  }
+
+  // On the showing thread: spliced, the window's frame waits a little for the
+  // frames asked up to `serial`, so they land in the frame that asked.
+  void waitFor(std::unique_lock<std::mutex>& lock, uint64_t serial)
+  {
+    // One that was late is not waited for again until it is on time.
+    if (drawn >= serial)
+      late = false;
+    else if (!late)
+      late = !await(lock, kCatchUp, [&] { return drawn >= serial; });
+  }
+
+  // Ahead of the first picture a window's frame draws, for what was asked
+  // with no wait since.
+  void catchUp()
+  {
+    if (!preview.takes())
+      return;
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      waitFor(lock, asked);
+    }
+    present(nullptr);
   }
 
   // On the showing thread: hands on what was recorded, and with each record
@@ -351,8 +402,10 @@ struct SceneThread::Impl
   QueuedLog log;
   // Recorded into on the scene's thread, presented on the showing one.
   DeferredPreview preview;
-  // The scene thread's own, by surface.
+  // The scene thread's own, by surface: what each draws, and the frame last
+  // asked of it.
   std::vector<Staged> staged;
+  std::vector<Wanted> shown;
 
   std::mutex mutex;
   std::condition_variable work, idle;
@@ -372,6 +425,9 @@ struct SceneThread::Impl
   // the last that was of each surface.
   std::deque<std::pair<uint32_t, Picture>> pictures;
   std::vector<Picture> handed;
+  // Under the mutex: a spliced frame the showing thread waited for came too
+  // late.
+  bool late = false;
   bool stop = false;
   // Last, so the thread starts with everything above made.
   LaneThread thread;
@@ -381,9 +437,12 @@ SceneThread::SceneThread(
     evi::GraphicsContext* gc,
     LogSink& sink,
     Companion* companion,
-    const char* name)
-    : m_impl(std::make_unique<Impl>(gc, sink, companion, name))
+    const char* name,
+    bool splice)
+    : m_impl(std::make_unique<Impl>(gc, sink, companion, name, splice))
 {}
+
+bool SceneThread::spliced() const { return m_impl->preview.spliced(); }
 
 // With m_impl still set: the thread's last tasks post to it as it ends.
 SceneThread::~SceneThread() { m_impl->end(); }
@@ -458,6 +517,8 @@ void SceneThread::render(
     // scene's, and for no more of the tasks that go on after it.
     if (shown && p.graphics->deferredPresenter() == nullptr)
       p.await(lock, std::nullopt, [&] { return p.drawn >= mine; });
+    else if (shown && p.preview.takes())
+      p.waitFor(lock, mine);
   }
   p.present(frame);
 }
@@ -488,6 +549,7 @@ void SceneThread::draw(
     float height,
     uint32_t surface)
 {
+  m_impl->catchUp();
   m_impl->preview.draw(renderer, x, y, width, height, surface);
 }
 

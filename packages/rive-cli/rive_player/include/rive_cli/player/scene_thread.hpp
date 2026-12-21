@@ -64,12 +64,18 @@ public:
     virtual void tell(State& state) const = 0;
   };
 
+  // `splice` asks for its pictures drawn into the window's own frame, with no
+  // canvas between, where the window records its frames.
   SceneThread(
       evi::GraphicsContext*,
       LogSink&,
       Companion* = nullptr,
-      const char* name = "rive.preview.scene");
+      const char* name = "rive.preview.scene",
+      bool splice = false);
   ~SceneThread();
+  // Whether it got that. A picture is then drawn at the size it was drawn
+  // for, cut to where it is asked, and not stretched.
+  bool spliced() const;
 
   // Puts another beside the scene, none for null, after everything posted,
   // and waits: the one before is let go of and detached by the return.
@@ -107,7 +113,8 @@ public:
   {
     // Its number, 0 for none.
     uint64_t frame = 0;
-    // What it was drawn inside. draw() stretches it to where it is asked.
+    // What it was drawn inside. draw() stretches it to where it is asked,
+    // unless spliced().
     rive::AABB box;
     // What its stage's draw returned, null with no stage.
     std::shared_ptr<const void> told;

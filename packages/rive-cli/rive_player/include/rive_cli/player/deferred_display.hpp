@@ -151,8 +151,16 @@ private:
 class DeferredPreview
 {
 public:
-  explicit DeferredPreview(evi::GraphicsContext*);
+  // `splice` asks for no canvas where the window records its frames: what is
+  // recorded goes into the window's own stream, drawn where the window draws
+  // it.
+  explicit DeferredPreview(evi::GraphicsContext*, bool splice = false);
   ~DeferredPreview();
+  // Whether it got that.
+  bool spliced() const;
+  // Spliced: whether present() has a frame's draws to give the window still,
+  // which it has until the window draws the frame before.
+  bool takes() const;
   rive::Factory* importFactory();
   void render(
       evi::Frame*,
@@ -163,11 +171,15 @@ public:
   // thread records, and is the only one to use importFactory; the host's
   // thread presents what was recorded since it last did, and returns how
   // many of record's frames that was. Each surface is a picture of its own.
+  // Spliced, a record draws in points, `scale` pixels each, and every
+  // surface's goes in the one frame endFrame() closes.
   void record(
       uint32_t width,
       uint32_t height,
       const std::function<void(rive::Renderer&)>& draw,
-      uint32_t surface = 0);
+      uint32_t surface = 0,
+      float scale = 1);
+  void endFrame();
   size_t present(evi::Frame*);
   // Takes what was recorded outside a frame, on the recording thread. It
   // holds no draws, so the canvas keeps its picture.
