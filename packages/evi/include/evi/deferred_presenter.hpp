@@ -36,6 +36,12 @@ public:
 /// recording into it, and presents. Recording touches no GPU, so input and
 /// layout never wait on the swapchain.
 ///
+/// Paced, playback takes a window's drawable before the UI thread records
+/// into it, so a frame's input is read once there is somewhere to show it.
+/// Only a window's first frame, and its first after a drain, records ahead
+/// of its drawable. EVI_DEFERRED_PACED=0 restores the queue, where the UI
+/// thread records up to two frames ahead.
+///
 /// One session per render context: windows are screen targets within it. The
 /// platform loop opens and closes one window at a time, so each close submits
 /// that window's frame on its own and the queue bound scales with the number
@@ -49,11 +55,11 @@ public:
   /// Every resource a recorded draw names must come from here.
   rive::Factory* factory() { return &m_session; }
 
-  /// False while playback is behind, and then playback wakes the main
-  /// thread once it catches up. Callers skip the whole tick before recording
-  /// anything: the stream is stateful, so an already recorded frame can
-  /// never be dropped.
-  bool canAccept() const;
+  /// False while the window has nowhere to show a frame, and then playback
+  /// wakes the main thread once it has. Callers skip the window's tick
+  /// before recording anything: the stream is stateful, so an already
+  /// recorded frame can never be dropped.
+  bool canAccept(Window* window);
 
   /// What playback calls, from its own thread, once it can take a frame
   /// canAccept refused: the platform loop's way to end its wait.
@@ -71,8 +77,9 @@ public:
   /// recorded.
   void addPrePass(std::unique_ptr<DeferredPrePass> pass);
 
-  /// Waits out every queued and in flight frame, keeping the targets. For
-  /// callers about to mutate a live surface, such as a resize.
+  /// Waits out every queued and in flight frame, keeping the targets, and
+  /// forgets every drawable held for a recording. For callers about to
+  /// mutate a live surface, such as a resize.
   void drain();
 
   /// Waits out any playback still naming the window, then forgets it.
@@ -89,6 +96,7 @@ public:
 
 private:
   class RecordFrame;
+  class Sink;
 
   struct Submission
   {
@@ -106,10 +114,27 @@ private:
     std::unique_ptr<RecordFrame> frame;
   };
 
+  // A drawable playback took ahead of the window's recording. A null frame
+  // is a window that had none to give, whose recording still has to replay.
+  struct Hold
+  {
+    Window* window;
+    Frame* frame;
+    // A submitted recording is on its way to this drawable.
+    bool claimed = false;
+  };
+
   TargetState* stateFor(Window* window);
   void submit();
   void playbackLoop();
+  void hold(Window* window);
+  // Leaves a drawable its recording never opened to the window's next one.
+  // True where there was one.
+  bool unclaim(const std::vector<PresentTarget>& targets);
+  void wakeLoop();
   void replay(Submission& job);
+  // The drawable held for the window, or a new one where none was.
+  Frame* beginFrame(Window* window);
   size_t maxQueued() const;
 
   rive::gpu::RenderContext* m_renderContext;
@@ -128,7 +153,15 @@ private:
   std::deque<Submission> m_queue;
   size_t m_inFlight = 0;
   bool m_replaying = false;
-  mutable bool m_wakeWhenFree = false;
+  bool m_wakeWhenFree = false;
+  const bool m_paced;
+  // Windows the UI thread wants a drawable for, oldest first.
+  std::vector<Window*> m_wanted;
+  std::vector<Hold> m_held;
+  // Windows given a frame ahead since the last drain, which wait on a
+  // drawable from then on.
+  std::vector<Window*> m_started;
+  Window* m_acquiring = nullptr;
   std::atomic<void (*)()> m_wake{nullptr};
   // Playback thread only; caps the dropped draw complaint.
   uint32_t m_dropReports = 0;

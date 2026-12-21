@@ -333,12 +333,12 @@ static FrameOutcome eviDrawFrame(evi::Window* window, double elapsed)
   }
   if (auto* presenter = eviPresenter())
   {
-    if (!presenter->canAccept())
+    if (!presenter->canAccept(window))
     {
-      // Playback is behind, so the tick still runs but records nothing:
-      // the stream is stateful and a recorded frame can never be
-      // dropped. A null frame is the same "no target" the app already
-      // handles.
+      // Playback has no drawable for it yet, so the tick still runs but
+      // records nothing: the stream is stateful and a recorded frame can
+      // never be dropped. A null frame is the same "no target" the app
+      // already handles.
       s_app->onDraw(window, nullptr, elapsed);
       s_deferredIdle = true;
       return FrameOutcome::drawn;
@@ -377,6 +377,9 @@ static void eviTickFrames()
     return;
   }
   s_ticking = true;
+  // A tick in one of AppKit's nested loops would leave this set for the main
+  // loop's next wait.
+  s_deferredIdle = false;
   evi::runMainThreadTasks();
   CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
   double elapsed = s_lastFrameTime == 0 ? 0.0 : now - s_lastFrameTime;

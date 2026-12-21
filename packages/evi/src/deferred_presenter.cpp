@@ -6,6 +6,8 @@
 #include "rive/renderer/scoped_autorelease_pool.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <utility>
 #if defined(__APPLE__)
 #include <pthread.h>
@@ -15,9 +17,30 @@ namespace evi
 {
 namespace
 {
-// Frames one window may run ahead of playback by. Two keeps the GPU fed
-// without letting the UI thread record into a future the user cannot see.
+// Frames one window may run ahead of playback by when unpaced. Two keeps the
+// GPU fed without letting the UI thread record into a future the user cannot
+// see.
 constexpr size_t kMaxQueuedPerTarget = 2;
+
+bool pacedByDefault()
+{
+  const char* paced = getenv("EVI_DEFERRED_PACED");
+  return paced == nullptr || strcmp(paced, "0") != 0;
+}
+
+bool names(
+    const std::vector<DeferredPresenter::PresentTarget>& targets,
+    const Window* window)
+{
+  for (const auto& target : targets)
+  {
+    if (target.window == window)
+    {
+      return true;
+    }
+  }
+  return false;
+}
 
 #ifdef RIVE_CANVAS
 // Opens a canvas the way a window opens, render mode included.
@@ -38,6 +61,8 @@ private:
 };
 #endif
 
+} // namespace
+
 // Presents one recorded frame across every window it names. Windows replay
 // strictly one at a time: the previous window's Rive frame flushes and
 // presents before the next one's drawable is acquired.
@@ -45,14 +70,15 @@ private:
 // A recorded 2D canvas, and the Ore it samples, replay ahead of every window
 // in command buffers of their own. Other Ore replays in the first window frame
 // to open.
-class PresenterSink : public rive::cmd::DeferredFrameSink
+class DeferredPresenter::Sink : public rive::cmd::DeferredFrameSink
 {
 public:
-  PresenterSink(
-      rive::gpu::RenderContext* rc,
+  Sink(
+      DeferredPresenter* presenter,
       const std::vector<DeferredPresenter::PresentTarget>& targets,
       bool& sawUnknownTarget)
-      : m_rc(rc)
+      : m_presenter(presenter)
+      , m_rc(presenter->m_renderContext)
       , m_targets(targets)
       , m_sawUnknownTarget(sawUnknownTarget)
   {}
@@ -84,7 +110,7 @@ public:
           static_cast<unsigned long long>(target));
       return nullptr;
     }
-    m_frame = it->window->beginFrame();
+    m_frame = m_presenter->beginFrame(it->window);
     if (m_frame == nullptr)
     {
       return nullptr;
@@ -154,6 +180,7 @@ public:
   }
 
 private:
+  DeferredPresenter* m_presenter;
   rive::gpu::RenderContext* m_rc;
   const std::vector<DeferredPresenter::PresentTarget>& m_targets;
   bool& m_sawUnknownTarget;
@@ -164,7 +191,6 @@ private:
   std::unique_ptr<CanvasFrame> m_canvas;
 #endif
 };
-} // namespace
 
 // A frame that carries no drawable: draws record into the session and the
 // playback thread opens the real one. Sizes come from the window so layout
@@ -222,6 +248,7 @@ static rive::ore::ReplayCaps replayCaps(rive::gpu::RenderContext* rc)
 DeferredPresenter::DeferredPresenter(rive::gpu::RenderContext* rc)
     : m_renderContext(rc)
     , m_session(replayCaps(rc))
+    , m_paced(pacedByDefault())
 {
   m_session.bindRenderContext(rc);
   m_thread = std::thread([this]() { playbackLoop(); });
@@ -243,12 +270,35 @@ size_t DeferredPresenter::maxQueued() const
   return kMaxQueuedPerTarget * targets;
 }
 
-bool DeferredPresenter::canAccept() const
+bool DeferredPresenter::canAccept(Window* window)
 {
   std::lock_guard<std::mutex> lock(m_mutex);
-  bool free = m_inFlight < maxQueued();
-  m_wakeWhenFree = m_wakeWhenFree || !free;
-  return free;
+  if (!m_paced)
+  {
+    bool free = m_inFlight < maxQueued();
+    m_wakeWhenFree = m_wakeWhenFree || !free;
+    return free;
+  }
+  for (const Hold& hold : m_held)
+  {
+    if (hold.window == window && !hold.claimed)
+    {
+      return true;
+    }
+  }
+  if (std::find(m_started.begin(), m_started.end(), window) == m_started.end())
+  {
+    // Nothing is held after a drain, and a resize has to draw at once.
+    m_started.push_back(window);
+    return true;
+  }
+  if (m_acquiring != window &&
+      std::find(m_wanted.begin(), m_wanted.end(), window) == m_wanted.end())
+  {
+    m_wanted.push_back(window);
+    m_hasWork.notify_one();
+  }
+  return false;
 }
 
 DeferredPresenter::TargetState* DeferredPresenter::stateFor(Window* window)
@@ -309,6 +359,10 @@ void DeferredPresenter::submit()
   m_passes.clear();
   {
     std::lock_guard<std::mutex> lock(m_mutex);
+    for (Hold& hold : m_held)
+    {
+      hold.claimed = hold.claimed || names(job.targets, hold.window);
+    }
     m_queue.push_back(std::move(job));
     m_inFlight++;
   }
@@ -317,8 +371,24 @@ void DeferredPresenter::submit()
 
 void DeferredPresenter::drain()
 {
-  std::unique_lock<std::mutex> lock(m_mutex);
-  m_idle.wait(lock, [this] { return m_queue.empty() && !m_replaying; });
+  bool dropped;
+  {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    dropped = !m_wanted.empty();
+    m_wanted.clear();
+    m_idle.wait(lock, [this] {
+      return m_queue.empty() && !m_replaying && m_acquiring == nullptr;
+    });
+    // A held frame is never presented; the window's next beginFrame
+    // releases it first.
+    m_held.clear();
+    m_started.clear();
+  }
+  if (dropped)
+  {
+    // The UI thread may be waiting on the wake that request owed it.
+    wakeLoop();
+  }
 }
 
 void DeferredPresenter::removeWindow(Window* window)
@@ -334,9 +404,23 @@ void DeferredPresenter::removeWindow(Window* window)
               [window](const PresentTarget& t) { return t.window == window; }),
           job.targets.end());
     }
+    m_wanted.erase(
+        std::remove(m_wanted.begin(), m_wanted.end(), window),
+        m_wanted.end());
+    m_started.erase(
+        std::remove(m_started.begin(), m_started.end(), window),
+        m_started.end());
     // Queued frames no longer name it, so waiting out the one in flight is
     // enough to know playback is done with the surface.
-    m_idle.wait(lock, [this] { return !m_replaying; });
+    m_idle.wait(lock, [this, window] {
+      return !m_replaying && m_acquiring != window;
+    });
+    m_held.erase(
+        std::remove_if(
+            m_held.begin(),
+            m_held.end(),
+            [window](const Hold& hold) { return hold.window == window; }),
+        m_held.end());
   }
   for (size_t i = 0; i < m_targets.size(); i++)
   {
@@ -365,9 +449,12 @@ void DeferredPresenter::playbackLoop()
   for (;;)
   {
     Submission job;
+    Window* wanted = nullptr;
     {
       std::unique_lock<std::mutex> lock(m_mutex);
-      m_hasWork.wait(lock, [this] { return m_stop || !m_queue.empty(); });
+      m_hasWork.wait(lock, [this] {
+        return m_stop || !m_queue.empty() || !m_wanted.empty();
+      });
       if (m_stop)
       {
         // Teardown is under way, so whatever is queued would replay
@@ -378,9 +465,24 @@ void DeferredPresenter::playbackLoop()
         m_idle.notify_all();
         return;
       }
-      job = std::move(m_queue.front());
-      m_queue.pop_front();
-      m_replaying = true;
+      // A recorded frame goes out before the next one's drawable is taken.
+      if (m_queue.empty())
+      {
+        wanted = m_wanted.front();
+        m_wanted.erase(m_wanted.begin());
+        m_acquiring = wanted;
+      }
+      else
+      {
+        job = std::move(m_queue.front());
+        m_queue.pop_front();
+        m_replaying = true;
+      }
+    }
+    if (wanted != nullptr)
+    {
+      hold(wanted);
+      continue;
     }
     replay(job);
     bool wake;
@@ -389,13 +491,74 @@ void DeferredPresenter::playbackLoop()
       m_replaying = false;
       m_inFlight--;
       wake = std::exchange(m_wakeWhenFree, false);
+      wake = unclaim(job.targets) || wake;
     }
     m_idle.notify_all();
-    if (void (*wakeLoop)() = m_wake.load(); wake && wakeLoop != nullptr)
+    if (wake)
     {
       wakeLoop();
     }
   }
+}
+
+bool DeferredPresenter::unclaim(const std::vector<PresentTarget>& targets)
+{
+  bool any = false;
+  for (Hold& hold : m_held)
+  {
+    if (!hold.claimed || !names(targets, hold.window))
+    {
+      continue;
+    }
+    hold.claimed = false;
+    m_wanted.erase(
+        std::remove(m_wanted.begin(), m_wanted.end(), hold.window),
+        m_wanted.end());
+    any = true;
+  }
+  return any;
+}
+
+void DeferredPresenter::wakeLoop()
+{
+  if (void (*wake)() = m_wake.load(); wake != nullptr)
+  {
+    wake();
+  }
+}
+
+void DeferredPresenter::hold(Window* window)
+{
+  Frame* frame;
+  {
+    // The frame keeps its drawable and command buffer past this pool.
+    rive::gpu::ScopedAutoreleasePool pool;
+    frame = window->beginFrame();
+  }
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_acquiring = nullptr;
+    m_held.push_back({.window = window, .frame = frame});
+  }
+  m_idle.notify_all();
+  wakeLoop();
+}
+
+Frame* DeferredPresenter::beginFrame(Window* window)
+{
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (auto it = m_held.begin(); it != m_held.end(); ++it)
+    {
+      if (it->window == window)
+      {
+        Frame* frame = it->frame;
+        m_held.erase(it);
+        return frame;
+      }
+    }
+  }
+  return window->beginFrame();
 }
 
 void DeferredPresenter::replay(Submission& job)
@@ -410,7 +573,7 @@ void DeferredPresenter::replay(Submission& job)
   // Freed here, where a pass's GPU resources may be let go.
   job.passes.clear();
   bool sawUnknownTarget = false;
-  PresenterSink sink(m_renderContext, job.targets, sawUnknownTarget);
+  Sink sink(this, job.targets, sawUnknownTarget);
   m_replayer.replayFrame(job.frame, sink);
   sink.present();
   if (m_replayer.droppedDraws() != 0 && !sawUnknownTarget && m_dropReports < 16)
