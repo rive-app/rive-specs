@@ -54,6 +54,8 @@ bool writePNG(
       PNG_INTERLACE_NONE,
       PNG_COMPRESSION_TYPE_DEFAULT,
       PNG_FILTER_TYPE_DEFAULT);
+  // The default level takes five times as long for files a tenth smaller.
+  png_set_compression_level(png, 4);
   png_write_info(png, info);
 
   std::vector<png_bytep> rows(height);
