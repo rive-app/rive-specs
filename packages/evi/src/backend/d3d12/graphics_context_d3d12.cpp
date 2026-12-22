@@ -84,9 +84,8 @@ public:
     resizeHwndClient(m_hwnd, width, height, dpiScale());
   }
 
-  Frame* beginFrame() override
+  void resizeSurface() override
   {
-    // Check for resize.
     RECT rect;
     GetClientRect(m_hwnd, &rect);
     uint32_t w = static_cast<uint32_t>(rect.right - rect.left);
@@ -115,6 +114,18 @@ public:
                     ->ResizeBuffers(FRAME_COUNT, w, h, DXGI_FORMAT_UNKNOWN, 0));
       createRenderTargets();
     }
+  }
+
+  Frame* beginFrame() override
+  {
+    // A frame deferred playback took and never drew left the list open,
+    // and an open list cannot be reset.
+    if (m_currentFrame != nullptr)
+    {
+      m_cmdList->Close();
+      m_currentFrame.reset();
+    }
+    resizeSurface();
 
     m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
 

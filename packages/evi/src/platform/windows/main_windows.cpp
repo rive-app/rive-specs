@@ -14,6 +14,8 @@
 #include "evi/app.hpp"
 #include "evi/backend.hpp"
 #include "evi/cursor.hpp"
+#include "evi/deferred_presenter.hpp"
+#include "evi/graphics_context.hpp"
 #include "evi/window_host.hpp"
 #include "../held_keys.hpp"
 #include "../icon_resample.hpp"
@@ -36,6 +38,7 @@ extern bool loadResourcesSync(evi::App* app);
 // --------------------------------------------------------------------------
 static evi::App* s_app = nullptr;
 static evi::Window* s_window = nullptr;
+static evi::GraphicsContext* s_gc = nullptr;
 static bool s_shouldClose = false;
 // Half of a surrogate pair waiting for its partner; see WM_CHAR.
 static wchar_t s_highSurrogate = 0;
@@ -51,6 +54,15 @@ static constexpr UINT_PTR kResizeTimerId = 1;
 static bool s_renderingFrame = false;
 // The app wanted no frame last tick, so the loop sleeps until a message.
 static bool s_idle = false;
+// Set when a deferred tick recorded nothing, so the loop waits for playback
+// to wake it instead of spinning against it.
+static bool s_deferredIdle = false;
+
+// Null unless the app opted into deferred rendering at onCreate.
+static evi::DeferredPresenter* eviPresenter()
+{
+  return s_gc == nullptr ? nullptr : s_gc->deferredPresenter();
+}
 static HWND s_wakeHwnd = nullptr;
 
 // Any message ends the loop's sleep; WM_NULL does nothing else.
@@ -91,6 +103,7 @@ static void renderOneFrame()
   s_lastTime = now;
 
   s_idle = false;
+  s_deferredIdle = false;
   if (s_app->appDrivesFrames())
   {
     s_app->onDraw(s_window, nullptr, elapsed);
@@ -98,6 +111,21 @@ static void renderOneFrame()
   else if (!s_app->needsFrame(s_window))
   {
     s_idle = true;
+  }
+  else if (auto* presenter = eviPresenter())
+  {
+    if (presenter->canAccept(s_window))
+    {
+      s_app->onDraw(s_window, presenter->beginRecord(s_window), elapsed);
+      presenter->endRecord(s_window);
+    }
+    else
+    {
+      // Playback has no drawable for it yet, so the tick still runs but
+      // records nothing: a recorded frame can never be dropped.
+      s_app->onDraw(s_window, nullptr, elapsed);
+      s_deferredIdle = true;
+    }
   }
   else if (auto* frame = s_window->beginFrame())
   {
@@ -301,6 +329,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       uint32_t h = HIWORD(lp);
       if (s_window && w > 0 && h > 0)
       {
+        // Playback holds a drawable of the old size, and reads the surface
+        // off thread, so it goes quiet before the size changes under it.
+        if (auto* presenter = eviPresenter())
+        {
+          presenter->drain();
+          s_window->resizeSurface();
+        }
         evi::ResizeEvent e{
             .width = w,
             .height = h,
@@ -851,6 +886,7 @@ int main(int argc, const char* argv[])
 
   s_app = app.get();
   s_window = window.get();
+  s_gc = gc.get();
   app->onCreate(gc.get(), window.get());
 
   // After onCreate so the first delta is a frame rather than the whole
@@ -865,9 +901,24 @@ int main(int argc, const char* argv[])
 
   s_wakeHwnd = hwnd;
   evi::setMainThreadWaker(wakeMainThread);
+  if (auto* presenter = eviPresenter())
+  {
+    presenter->setWake(wakeMainThread);
+  }
   while (!s_shouldClose)
   {
-    if (s_idle)
+    if (s_deferredIdle)
+    {
+      // Ends the instant a message arrives, and playback posts one once
+      // it can take a frame again.
+      MsgWaitForMultipleObjectsEx(
+          0,
+          nullptr,
+          INFINITE,
+          QS_ALLINPUT,
+          MWMO_INPUTAVAILABLE);
+    }
+    else if (s_idle)
     {
       double timeout = app->idleTimeout();
       DWORD milliseconds = timeout < 0
@@ -901,10 +952,21 @@ int main(int argc, const char* argv[])
 
   evi::setMainThreadWaker(nullptr);
   evi::setPointerLock(false);
+  // Playback is the thread on the device under deferred, so it goes quiet
+  // before the app lets its resources go, and lets the window go after.
+  if (auto* presenter = eviPresenter())
+  {
+    presenter->drain();
+  }
   app->onDestroy();
+  if (auto* presenter = eviPresenter())
+  {
+    presenter->removeWindow(window.get());
+  }
   app->setWindowHost(nullptr);
   s_app = nullptr;
   s_window = nullptr;
+  s_gc = nullptr;
 
   DestroyWindow(hwnd);
   return 0;

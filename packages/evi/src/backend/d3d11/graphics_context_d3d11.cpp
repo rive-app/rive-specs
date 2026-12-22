@@ -76,9 +76,8 @@ public:
     resizeHwndClient(m_hwnd, width, height, dpiScale());
   }
 
-  Frame* beginFrame() override
+  void resizeSurface() override
   {
-    // Check for resize.
     RECT rect;
     GetClientRect(m_hwnd, &rect);
     uint32_t w = static_cast<uint32_t>(rect.right - rect.left);
@@ -98,7 +97,11 @@ public:
       VERIFY_OK(m_swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0));
       createRenderTarget();
     }
+  }
 
+  Frame* beginFrame() override
+  {
+    resizeSurface();
     m_currentFrame = std::make_unique<D3D11Frame>(
         m_riveRenderTarget,
         m_width,

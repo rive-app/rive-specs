@@ -15,13 +15,23 @@
 
 using namespace evi;
 
-#if defined(EVI_BACKEND_METAL)
+#if defined(EVI_BACKEND_METAL) || defined(EVI_BACKEND_D3D12)
 
 namespace
 {
 constexpr uint32_t kSize = 64;
 constexpr rive::ColorInt kBlack = 0xFF000000, kRed = 0xFFFF0000,
                          kBlue = 0xFF0000FF;
+
+void setPaced(const char* paced)
+{
+#ifdef _WIN32
+  _putenv_s("EVI_DEFERRED_PACED", paced == nullptr ? "" : paced);
+#else
+  paced == nullptr ? unsetenv("EVI_DEFERRED_PACED")
+                   : setenv("EVI_DEFERRED_PACED", paced, 1);
+#endif
+}
 
 std::atomic<int> s_wakes{0};
 void countWake() { s_wakes++; }
@@ -38,7 +48,7 @@ bool wokenSince(int wakes)
 
 struct Recorder
 {
-  std::unique_ptr<GraphicsContext> gc = GraphicsContext::make(Backend::Metal);
+  std::unique_ptr<GraphicsContext> gc = GraphicsContext::make(Backend::Default);
   std::vector<std::unique_ptr<Window>> windows;
   DeferredPresenter* presenter = nullptr;
   const char* paced = "1";
@@ -49,12 +59,12 @@ struct Recorder
     {
       presenter->removeWindow(window.get());
     }
-    unsetenv("EVI_DEFERRED_PACED");
+    setPaced(nullptr);
   }
 
   Window* open()
   {
-    setenv("EVI_DEFERRED_PACED", paced, 1);
+    setPaced(paced);
     REQUIRE((gc && gc->renderContext() && gc->enableDeferred()));
     presenter = gc->deferredPresenter();
     presenter->setWake(countWake);
@@ -115,7 +125,7 @@ constexpr std::pair<int, int> kShowsRed{255, 0}, kShowsBlue{0, 255};
 
 TEST_CASE(
     "A paced presenter takes a drawable before each recording",
-    "[deferred][metal]")
+    "[deferred]")
 {
   Recorder recorder;
   Window* window = recorder.open();
@@ -128,9 +138,7 @@ TEST_CASE(
   CHECK(recorder.shown(window) == kShowsBlue);
 }
 
-TEST_CASE(
-    "A drained presenter records the next frame ahead",
-    "[deferred][metal]")
+TEST_CASE("A drained presenter records the next frame ahead", "[deferred]")
 {
   Recorder recorder;
   Window* window = recorder.open();
@@ -148,9 +156,7 @@ TEST_CASE(
   CHECK(recorder.shown(window) == kShowsBlue);
 }
 
-TEST_CASE(
-    "A recording that opens no frame keeps its drawable",
-    "[deferred][metal]")
+TEST_CASE("A recording that opens no frame keeps its drawable", "[deferred]")
 {
   Recorder recorder;
   Window* window = recorder.open();
@@ -174,7 +180,7 @@ TEST_CASE(
   CHECK(recorder.shown(window) == kShowsBlue);
 }
 
-TEST_CASE("Each window records into its own drawable", "[deferred][metal]")
+TEST_CASE("Each window records into its own drawable", "[deferred]")
 {
   Recorder recorder;
   Window* first = recorder.open();
@@ -196,7 +202,7 @@ TEST_CASE("Each window records into its own drawable", "[deferred][metal]")
   CHECK(recorder.shown(second) == kShowsRed);
 }
 
-TEST_CASE("An unpaced presenter records ahead of playback", "[deferred][metal]")
+TEST_CASE("An unpaced presenter records ahead of playback", "[deferred]")
 {
   Recorder recorder;
   recorder.paced = "0";

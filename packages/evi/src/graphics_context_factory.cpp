@@ -54,9 +54,11 @@ bool GraphicsContext::enableDeferred()
   {
     return false;
   }
-  // Only Metal presents from a thread other than the one that owns the
-  // window today; the rest keep the immediate path.
-  if (backend() != Backend::Metal || m_renderContext == nullptr)
+  // Metal and Direct3D present from a thread other than the one that owns
+  // the window; the rest keep the immediate path.
+  if ((backend() != Backend::Metal && backend() != Backend::D3D11 &&
+       backend() != Backend::D3D12) ||
+      m_renderContext == nullptr)
   {
     return false;
   }

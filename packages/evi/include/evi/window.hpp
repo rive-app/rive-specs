@@ -226,6 +226,11 @@ public:
   /// readback (for offscreen).
   virtual void endFrame(Frame* frame) = 0;
 
+  /// Catches the surface up with the window's size where beginFrame is what
+  /// does, so a frame recorded before playback begins it is laid out for
+  /// the size it is shown at. Only with no frame open on any thread.
+  virtual void resizeSurface() {}
+
   /// Whether endFrameUndrawn() is supported.
   virtual bool canEndFrameUndrawn() const { return false; }
 
