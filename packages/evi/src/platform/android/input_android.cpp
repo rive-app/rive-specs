@@ -253,6 +253,8 @@ KeyCode keyCodeFromAndroidKeyCode(int32_t androidKeyCode)
       return KeyCode::Escape;
     case AKEYCODE_ENTER:
     case AKEYCODE_NUMPAD_ENTER:
+    // A remote's select, which Android also treats as a confirm key.
+    case AKEYCODE_DPAD_CENTER:
       return KeyCode::Enter;
     case AKEYCODE_TAB:
       return KeyCode::Tab;

@@ -3233,20 +3233,20 @@ bool SceneView::expectsKeyboard()
          m_stateMachine->focusState().expectsKeyboardInput;
 }
 
-void SceneView::keyDown(const evi::KeyboardEvent& event)
+bool SceneView::keyDown(const evi::KeyboardEvent& event)
 {
   // As in a browser, Escape gives the pointer back.
   if (m_pointerLocked && event.key == evi::KeyCode::Escape)
   {
     releasePointerLock();
-    return;
+    return true;
   }
-  deliverKey(event, true);
+  return deliverKey(event, true);
 }
 
-void SceneView::keyUp(const evi::KeyboardEvent& event)
+bool SceneView::keyUp(const evi::KeyboardEvent& event)
 {
-  deliverKey(event, false);
+  return deliverKey(event, false);
 }
 
 void SceneView::textInput(const char* utf8)
@@ -3263,19 +3263,18 @@ void SceneView::textInput(const char* utf8)
 
 // evi KeyCode and ModifierKeys share GLFW-style numeric values with the rive
 // Key and KeyModifiers enums, so translation is a checked cast.
-void SceneView::deliverKey(const evi::KeyboardEvent& event, bool isPressed)
+bool SceneView::deliverKey(const evi::KeyboardEvent& event, bool isPressed)
 {
   auto key = static_cast<Key>(event.key);
   auto modifiers = static_cast<KeyModifiers>(event.modifiers);
   if (m_lanePreview != nullptr)
   {
+    // The lane answers later, so the key counts as its own.
     m_lanePreview->key(key, modifiers, isPressed, event.isRepeat);
-    return;
+    return true;
   }
-  if (m_stateMachine != nullptr)
-  {
-    m_keys.key(*m_stateMachine, key, modifiers, isPressed, event.isRepeat);
-  }
+  return m_stateMachine != nullptr &&
+         m_keys.key(*m_stateMachine, key, modifiers, isPressed, event.isRepeat);
 }
 
 void SceneView::gamepadConnected(const evi::GamepadInfo& info)

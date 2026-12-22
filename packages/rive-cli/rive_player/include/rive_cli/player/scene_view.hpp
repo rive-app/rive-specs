@@ -608,8 +608,9 @@ public:
   // Returns why it didn't apply, empty when it did.
   std::string setDataValue(const std::string& path, const std::string& value);
 
-  void keyDown(const evi::KeyboardEvent& event);
-  void keyUp(const evi::KeyboardEvent& event);
+  // Whether the scene took the key.
+  bool keyDown(const evi::KeyboardEvent& event);
+  bool keyUp(const evi::KeyboardEvent& event);
   void textInput(const char* utf8);
   void gamepadConnected(const evi::GamepadInfo& info);
   void gamepadDisconnected(int32_t deviceId);
@@ -750,7 +751,7 @@ private:
       rive::NestedArtboard* context) override;
   void eventLine(const std::string& line) override;
   void eventUrl(const std::string& url) override;
-  void deliverKey(const evi::KeyboardEvent& event, bool isPressed);
+  bool deliverKey(const evi::KeyboardEvent& event, bool isPressed);
   // A replayed finger arrives as it presses, the move then the down a
   // platform delivers for a real one, and is gone once it lifts, which a
   // real one's up shares.
