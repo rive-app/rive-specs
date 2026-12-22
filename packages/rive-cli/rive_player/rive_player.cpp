@@ -5,7 +5,6 @@
 #include "rive_cli/player/scene_view.hpp"
 #ifdef RIVE_OPENXR
 #include "rive_cli/xr/headset.hpp"
-#include "rive/xr/openxr_session.hpp"
 #endif
 #include "rive/renderer/cmd/process_scene.hpp"
 #include "rive/wasm/aot_artifact.hpp"
@@ -433,11 +432,6 @@ public:
     App::onCreate(gc, window);
 #ifdef RIVE_OPENXR
     rive::cli::beginHeadset(gc);
-    if (rive::OpenXRSession::get() != nullptr)
-    {
-      // No raster ordering on a headset's GPU, and crisper than multisampling.
-      gc->setRenderMode(evi::RenderMode::Inkbleed);
-    }
 #endif
 #if defined(EVI_PLATFORM_ANDROID) && defined(RIVE_AOT_COMPILE_PROCESS)
     if (m_deviceCompile)
@@ -523,10 +517,7 @@ public:
     m_client.reset();
     m_scene.reset();
 #ifdef RIVE_OPENXR
-    if (auto* xr = rive::OpenXRSession::get())
-    {
-      xr->end();
-    }
+    rive::cli::endHeadset();
 #endif
   }
 
@@ -538,24 +529,11 @@ public:
   void onDraw(evi::Window* window, evi::Frame* frame, double elapsed) override
   {
 #ifdef RIVE_OPENXR
-    // The headset's runtime paces the frame, and wants it closed however
-    // this returns.
-    struct HeadsetFrame
-    {
-      rive::OpenXRSession* xr = rive::OpenXRSession::get();
-      bool open = xr != nullptr && xr->beginFrame();
-      bool hidden = xr != nullptr && !(open && xr->shouldRender());
-      ~HeadsetFrame()
-      {
-        if (open)
-        {
-          xr->endFrame();
-        }
-      }
-    } headsetFrame;
+    // The headset's runtime paces the frame.
+    rive::cli::HeadsetFrame headsetFrame;
     // Nothing advances or draws while the headset shows no frame, but the
     // scripts still hear that it stopped showing.
-    if (headsetFrame.hidden)
+    if (headsetFrame.hidden())
     {
       m_scene->sessionChanged();
       return;

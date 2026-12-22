@@ -1132,6 +1132,7 @@ void SceneView::pointViews(evi::Window* window)
     m_headsetPressed = down;
     if (down)
     {
+      m_headsetPressBegan = true;
       pointerDown(window, event);
     }
     else

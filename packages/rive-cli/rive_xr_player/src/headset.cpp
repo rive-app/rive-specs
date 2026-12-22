@@ -47,6 +47,38 @@ void beginHeadset(evi::GraphicsContext* graphics)
   ours.finishFrames = [vulkan] { vulkan->finishFrames(); };
   ours.present = DeferredDisplay::setXRPresenter;
   session->begin(ours);
+  // No raster ordering on a headset's GPU, and crisper than multisampling.
+  graphics->setRenderMode(evi::RenderMode::Inkbleed);
+}
+
+bool hasHeadset() { return OpenXRSession::get() != nullptr; }
+
+void endHeadset()
+{
+  if (OpenXRSession* session = OpenXRSession::get())
+  {
+    session->end();
+  }
+}
+
+HeadsetFrame::HeadsetFrame()
+{
+  OpenXRSession* session = OpenXRSession::get();
+  if (session == nullptr)
+  {
+    return;
+  }
+  m_open = session->beginFrame();
+  m_hidden = !(m_open && session->shouldRender());
+}
+
+HeadsetFrame::~HeadsetFrame()
+{
+  // The runtime wants a waited frame closed whether or not it drew.
+  if (m_open)
+  {
+    OpenXRSession::get()->endFrame();
+  }
 }
 } // namespace rive::cli
 

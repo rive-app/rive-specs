@@ -221,6 +221,9 @@ public:
   void draw(evi::Window* window, evi::Frame* frame, double elapsed);
   // Tells the scripts of a headset session change on a frame nothing draws.
   void sessionChanged() { startViews(); }
+  // Whether a headset's wearer pressed the panel since this was last asked:
+  // such a press reaches the scene without passing through the app.
+  bool takeHeadsetPress() { return std::exchange(m_headsetPressBegan, false); }
 
   // Draws the scene inside box, in points, through a renderer that already
   // carries the window's dpi scale, for a host that owns the frame and
@@ -736,6 +739,7 @@ private:
   void pointViews(evi::Window* window);
   evi::PointerEvent m_headsetPointer;
   bool m_headsetPressed = false;
+  bool m_headsetPressBegan = false;
   bool m_headsetOver = false;
   // The mouse button is the simulated headset's select.
   void selectViews(bool pressed);
