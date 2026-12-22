@@ -1826,6 +1826,7 @@ void DeferredPreview::render(
   if (!frame || width == 0 || height == 0)
     return;
   record(width, height, draw);
+  endFrame();
   present(frame);
 }
 
