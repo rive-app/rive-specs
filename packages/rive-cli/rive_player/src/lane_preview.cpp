@@ -153,7 +153,11 @@ void listenToScene(NestedEventNotifier& played, const LaneLog& log)
 void previewAudioBuffer(uint32_t frames)
 {
 #if defined(RIVE_PROCESS_SCENE) && !defined(__EMSCRIPTEN__)
+#ifdef _WIN32
+  _putenv_s(kAudioBufferEnv, std::to_string(frames).c_str());
+#else
   setenv(kAudioBufferEnv, std::to_string(frames).c_str(), 1);
+#endif
 #endif
 }
 

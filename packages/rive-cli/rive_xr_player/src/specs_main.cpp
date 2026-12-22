@@ -63,6 +63,11 @@ std::string filePath()
 void show()
 {
   using rive::OpenXRSession;
+  // A package made for measuring the compositor's plain image path.
+  if (access((packageFolder() + "unorm").c_str(), F_OK) == 0)
+  {
+    setenv("RIVE_XR_PLAIN_SWAPCHAINS", "1", 0);
+  }
   evi::VulkanContextOptions options;
   if (!rive::cli::connectHeadset(nullptr, &options))
   {
@@ -87,8 +92,9 @@ void show()
   auto app = evi_make_app();
   const std::string riv = "--riv=" + filePath();
   std::vector<const char*> args = {riv.c_str()};
-  // A package can ask for one thread, should the glasses mind two.
-  if (access((packageFolder() + "inline").c_str(), F_OK) == 0)
+  // The glasses do not yet show frames drawn on a second thread, so a
+  // package has to ask for one.
+  if (access((packageFolder() + "threaded").c_str(), F_OK) != 0)
   {
     args.push_back("--inline");
   }

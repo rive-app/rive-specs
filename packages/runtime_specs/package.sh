@@ -1,20 +1,26 @@
 #!/bin/bash
 # Packages out/pkg.so and a .riv as a signed Specs package named after the
 # file, as out/xr_hands.spk:
-# SPECS_NDK=<ndk root> ./package.sh [--aot] [--inline] [file.riv]
+# SPECS_NDK=<ndk root> ./package.sh [--aot] [--threaded] [--unorm] [file.riv]
 # Without a file it ships xr_hands.riv, built from rive-cli/examples/xr_hands.
 # With --aot the file's scripts ship compiled too, and the package is
 # out/<name>_aot.spk. That needs the rive CLI, RIVE_CLI or the one on the
 # PATH, with its wamrc (see RIVE_WAMRC).
-# With --inline the player draws on the thread that records, as it did before
-# it had a render thread, and the package is out/<name>_inline.spk.
+# With --threaded the player draws on a thread of its own while the next
+# frame records, which the glasses do not show yet, and the package is
+# out/<name>_threaded.spk.
+# With --unorm the player's images are R8G8B8A8_UNORM, which the glasses
+# composite faster and show washed out, and the package is
+# out/<name>_unorm.spk.
 set -e
 AOT=
-INLINE=
+THREADED=
+UNORM=
 while [ "${1#--}" != "$1" ]; do
     case "$1" in
     --aot) AOT=_aot ;;
-    --inline) INLINE=_inline ;;
+    --threaded) THREADED=_threaded ;;
+    --unorm) UNORM=_unorm ;;
     *) echo "unknown option $1"; exit 1 ;;
     esac
     shift
@@ -26,9 +32,9 @@ HOST="$(ls -d "$NDK"/sysroots/x86_64-*/usr/bin | head -1)"
 RIV="${1:-$HERE/xr_hands.riv}"
 # Each file is a package of its own, so several install side by side.
 FILE="$(basename "$RIV" .riv | tr -c 'A-Za-z0-9\n' '_')"
-NAME="$FILE$AOT$INLINE"
+NAME="$FILE$AOT$THREADED$UNORM"
 # Letters and digits only, since we do not know what else an id may hold.
-ID="app.rive.xr.$(printf %s "$FILE" | tr -cd 'A-Za-z0-9' | tr 'A-Z' 'a-z')${AOT:+.aot}${INLINE:+.inline}"
+ID="app.rive.xr.$(printf %s "$FILE" | tr -cd 'A-Za-z0-9' | tr 'A-Z' 'a-z')${AOT:+.aot}${THREADED:+.threaded}${UNORM:+.unorm}"
 OUT="$HERE/out"
 STAGE="$OUT/spk_stage"
 
@@ -39,8 +45,11 @@ cp "$RIV" "$STAGE/rive_xr.riv"
 if [ -n "$AOT" ]; then
     "${RIVE_CLI:-rive}" aot "$RIV" --linux --out="$STAGE"
 fi
-if [ -n "$INLINE" ]; then
-    touch "$STAGE/inline"
+if [ -n "$THREADED" ]; then
+    touch "$STAGE/threaded"
+fi
+if [ -n "$UNORM" ]; then
+    touch "$STAGE/unorm"
 fi
 # Stripped first, since the device refuses a library without the permissions
 # section this embeds.

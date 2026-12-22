@@ -58,17 +58,31 @@ and its `wamrc` (see `RIVE_WAMRC`). The player's log says which it runs:
 `script tier: aot` or `script tier: interp`. Should a device refuse the
 compiled code, the player falls back to interpreting.
 
-### Drawing on one thread
+### Drawing on a second thread
 
-The player records a frame on one thread and draws it on another, so the two
-overlap. To package a file that does both on one thread instead:
+The player records and draws a frame on one thread. It can draw on a thread
+of its own while the next frame records, as it does on other headsets, but
+the glasses do not show those frames yet. To package a file that way, for
+finding out why:
 
 ```bash
-SPECS_NDK=~/specsndk ./package.sh --inline path/to/file.riv
+SPECS_NDK=~/specsndk ./package.sh --threaded path/to/file.riv
 ```
 
-This writes `out/<name>_inline.spk`. It is slower, and is there for telling
-whether a problem comes from the second thread.
+This writes `out/<name>_threaded.spk`. The player's log says which it runs:
+`deferred replay: threaded` or `deferred replay: inline`.
+
+### Plain images
+
+The player draws into sRGB images, which keeps its colors right. The glasses
+composite `R8G8B8A8_UNORM` images faster for now, at the cost of washed out
+colors. To package a file that uses those, for measuring:
+
+```bash
+SPECS_NDK=~/specsndk ./package.sh --unorm path/to/file.riv
+```
+
+This writes `out/<name>_unorm.spk`.
 
 The script prints the permissions it embedded in the library. Each one has to
 be listed in `spk/manifest.json` too, or the device refuses the package.
