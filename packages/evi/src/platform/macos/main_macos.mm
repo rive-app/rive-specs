@@ -1670,10 +1670,32 @@ static void eviShutdown()
   NSApp.delegate = nil;
 }
 
+// AppKit can leave no window key once the key one closes, and keys then
+// reach nothing until a click.
+static void restoreKeyWindow()
+{
+  if (NSApp.keyWindow != nil)
+  {
+    return;
+  }
+  for (NSWindow* window in NSApp.orderedWindows)
+  {
+    for (const auto& record : s_windows)
+    {
+      if (record->nsWindow == window && window.visible && !record->pendingClose)
+      {
+        [window makeKeyWindow];
+        return;
+      }
+    }
+  }
+}
+
 // Close requests settle between frames: shouldClose flags from AppKit and
 // closeWindow calls from the app both land here.
 static void processPendingCloses()
 {
+  bool closedKey = false;
   for (size_t i = s_windows.size(); i-- > 0;)
   {
     EviWindowRecord* record = s_windows[i].get();
@@ -1693,7 +1715,12 @@ static void processPendingCloses()
       s_quitRequested = true;
       continue;
     }
+    closedKey = closedKey || record->nsWindow.keyWindow;
     destroyWindowRecord(i);
+  }
+  if (closedKey && !s_quitRequested)
+  {
+    restoreKeyWindow();
   }
 }
 
