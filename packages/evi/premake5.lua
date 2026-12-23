@@ -151,9 +151,13 @@ do
 
     files({
         os.getenv('APP_DIR') .. '/*.cpp',
-        os.getenv('APP_DIR') .. '/*.mm',
         'app/**.cpp',
     })
+    filter({ 'system:macosx or ios' })
+    do
+        files({ os.getenv('APP_DIR') .. '/*.mm' })
+    end
+    filter({})
 
     defines({ 'EVI_APP_TITLE="' .. os.getenv('EVI_APP_TITLE') .. '"' })
 
@@ -302,12 +306,12 @@ do
 end
 
 -- ==========================================================================
--- Tests (macOS only for now, Catch2-based)
+-- Tests (macOS and Windows for now, Catch2-based)
 -- ==========================================================================
 -- Skip tests on non-native builds. os.target() stays as the host OS even when
 -- targeting Android (which sets system('android') via --for_android), so check
 -- _OPTIONS['for_android'] too.
-if os.target() ~= 'macosx'
+if (os.target() ~= 'macosx' and os.target() ~= 'windows')
    or _OPTIONS['arch'] == 'wasm' or _OPTIONS['arch'] == 'js'
    or _OPTIONS['for_android'] then
     return
@@ -365,35 +369,61 @@ do
     end
 
     files({
-        'src/resource.cpp',
-        'src/frame.cpp',
-        'src/deferred_presenter.cpp',
-        'src/graphics_context_factory.cpp',
-        'src/main_thread.cpp',
-        'src/screenshot.cpp',
-        'src/platform/macos/appearance_macos.mm',
-        'src/platform/macos/attention_macos.mm',
-        'src/platform/macos/clipboard_macos.mm',
-        'src/platform/macos/cursor_macos.mm',
-        'src/backend/metal/**.mm',
-        'test/**.cpp',
         os.getenv('APP_DIR') .. '/*.cpp',
         os.getenv('APP_DIR') .. '/src/**.cpp',
         os.getenv('APP_DIR') .. '/test/**.cpp',
         'app/**.cpp',
     })
+    defines({ 'EVI_APP_TITLE="' .. os.getenv('EVI_APP_TITLE') .. '"' })
 
-    defines({
-        'TESTING',
-        'EVI_PLATFORM_MACOS',
-        'EVI_BACKEND_METAL',
-        'EVI_APP_TITLE="' .. os.getenv('EVI_APP_TITLE') .. '"',
-    })
-    links({
-        'Cocoa.framework',
-        'Metal.framework',
-        'MetalKit.framework',
-        'QuartzCore.framework',
-        'GameController.framework',
-    })
+    filter({ 'system:macosx' })
+    do
+        files({
+            'src/resource.cpp',
+            'src/frame.cpp',
+            'src/deferred_presenter.cpp',
+            'src/graphics_context_factory.cpp',
+            'src/main_thread.cpp',
+            'src/screenshot.cpp',
+            'src/platform/macos/appearance_macos.mm',
+            'src/platform/macos/attention_macos.mm',
+            'src/platform/macos/clipboard_macos.mm',
+            'src/platform/macos/cursor_macos.mm',
+            'src/backend/metal/**.mm',
+            'test/**.cpp',
+        })
+        defines({ 'TESTING', 'EVI_PLATFORM_MACOS', 'EVI_BACKEND_METAL' })
+        links({
+            'Cocoa.framework',
+            'Metal.framework',
+            'MetalKit.framework',
+            'QuartzCore.framework',
+            'GameController.framework',
+        })
+    end
+
+    -- The app's tests and our presenter's: the rest of ours need a Metal
+    -- device. TESTING is left out because the runtime's test counters have
+    -- no definition to link here.
+    filter({ 'system:windows' })
+    do
+        files({
+            'src/platform/windows/cursor_windows.cpp',
+            'test/deferred_presenter_test.cpp',
+        })
+        defines({ 'EVI_PLATFORM_WINDOWS', 'EVI_BACKEND_D3D11', 'EVI_BACKEND_D3D12' })
+        links({
+            'evi',
+            'd3d11',
+            'd3d12',
+            'd3dcompiler',
+            'dxgi',
+            'dxguid',
+            'user32',
+            'gdi32',
+            'shell32',
+            'ole32',
+        })
+    end
+    filter({})
 end
