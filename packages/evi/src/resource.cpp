@@ -26,7 +26,12 @@ bool loadResourcesSync(evi::App* app)
   auto resources = Resource::pendingResources();
   for (auto* resource : resources)
   {
+#ifdef EVI_RESOURCE_ROOT
+    auto fullname = std::string(EVI_RESOURCE_ROOT "resources/") +
+                    resource->path();
+#else
     auto fullname = std::string("resources/") + resource->path();
+#endif
     FILE* fp = fopen(fullname.c_str(), "rb");
     if (fp == nullptr)
     {

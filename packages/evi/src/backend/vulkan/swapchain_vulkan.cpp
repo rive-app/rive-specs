@@ -1,5 +1,6 @@
 #if defined(EVI_BACKEND_VK) &&                                                 \
-    (defined(__ANDROID__) || defined(EVI_PLATFORM_LINUX))
+    (defined(__ANDROID__) || defined(EVI_PLATFORM_LINUX) ||                    \
+     defined(EVI_PLATFORM_EXTERNAL))
 
 #include "graphics_context_vulkan.h"
 #include "vulkan_frame.h"
@@ -289,4 +290,4 @@ std::unique_ptr<Window> VulkanGraphicsContext::createWindowWithSurface(
 
 } // namespace evi
 
-#endif // EVI_BACKEND_VK && (__ANDROID__ || EVI_PLATFORM_LINUX)
+#endif // EVI_BACKEND_VK && a platform with a surface

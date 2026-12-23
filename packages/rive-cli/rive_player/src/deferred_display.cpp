@@ -469,8 +469,23 @@ public:
       , m_target(target)
       , m_clearColor(clearColor)
   {
-    m_screenMode.enableInkbleed = graphics->renderMode() ==
-                                  evi::RenderMode::Inkbleed;
+    switch (graphics->renderMode())
+    {
+      case evi::RenderMode::Default:
+        break;
+      case evi::RenderMode::Atomics:
+        m_screenMode.disableRasterOrdering = true;
+        break;
+      case evi::RenderMode::Clockwise:
+        m_screenMode.clockwiseFillOverride = true;
+        break;
+      case evi::RenderMode::MSAA:
+        m_screenMode.msaaSampleCount = 4;
+        break;
+      case evi::RenderMode::Inkbleed:
+        m_screenMode.enableInkbleed = true;
+        break;
+    }
   }
 
   gpu::RenderContext* renderContext() override
@@ -785,7 +800,10 @@ private:
           .loadAction = keep ? gpu::LoadAction::preserveRenderTarget
                              : gpu::LoadAction::clear,
           .clearColor = 0,
+          .msaaSampleCount = m_screenMode.msaaSampleCount,
           .enableInkbleed = m_screenMode.enableInkbleed,
+          .disableRasterOrdering = m_screenMode.disableRasterOrdering,
+          .clockwiseFillOverride = m_screenMode.clockwiseFillOverride,
       });
       RiveRenderer renderer(renderContext());
       m_eyes->panelMesh.draw(
@@ -838,7 +856,10 @@ private:
         .loadAction = clear ? gpu::LoadAction::clear
                             : gpu::LoadAction::preserveRenderTarget,
         .clearColor = color,
+        .msaaSampleCount = m_screenMode.msaaSampleCount,
         .enableInkbleed = m_screenMode.enableInkbleed,
+        .disableRasterOrdering = m_screenMode.disableRasterOrdering,
+        .clockwiseFillOverride = m_screenMode.clockwiseFillOverride,
     });
     m_screenRenderer = std::make_unique<RiveRenderer>(renderContext());
   }

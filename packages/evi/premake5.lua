@@ -5,6 +5,11 @@ newoption({
 
 dofile('rive_build_config.lua')
 
+-- A console package sets its platform up here, ahead of the runtime.
+if evi_platform_prelude then
+    dofile(evi_platform_prelude)
+end
+
 dofile('../runtime/premake5.lua')
 dofile('../runtime/renderer/premake5_pls_renderer.lua')
 dofile('../runtime/decoders/premake5.lua')

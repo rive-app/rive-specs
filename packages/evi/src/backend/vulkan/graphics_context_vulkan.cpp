@@ -76,6 +76,7 @@ VulkanGraphicsContext::VulkanGraphicsContext(const VulkanContextOptions& opts)
           .extraExtensions = rive::Span<const char*>(
               deviceExts.data(),
               deviceExts.size()),
+          .atomics = opts.atomics,
           .multiview = opts.multiview,
           .fragmentDensityMap = opts.fragmentDensityMap,
       });

@@ -121,6 +121,21 @@ do
         end
     end
 
+    -- A console package brings its own platform main and SDK, so only the
+    -- neutral parts build here. Vulkan only.
+    filter({})
+    if _OPTIONS['_nx_platform'] then
+        defines({ 'EVI_PLATFORM_EXTERNAL', 'EVI_BACKEND_VK' })
+        files({ evi .. '/src/backend/vulkan/**.cpp' })
+        dofile(rive .. '/renderer/rive_vk_bootstrap/bootstrap_project.lua')
+        externalincludedirs({
+            vulkan_headers .. '/include',
+            vulkan_memory_allocator .. '/include',
+            rive .. '/renderer/rive_vk_bootstrap/include',
+            rive .. '/renderer/src',
+        })
+    end
+
     -- Windows
     filter({ 'system:windows' })
     do

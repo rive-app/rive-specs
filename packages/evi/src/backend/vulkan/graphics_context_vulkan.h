@@ -45,6 +45,8 @@ struct VulkanContextOptions
   /// runtime asks for. The context is not made without them.
   std::vector<std::string> instanceExtensions;
   std::vector<std::string> deviceExtensions;
+  // False keeps Rive out of atomic mode, for a driver that faults in it.
+  bool atomics = true;
   // Enables multiview where the device has it.
   bool multiview = true;
   // Enables fragment density maps where the device has them, for a host
@@ -81,7 +83,8 @@ public:
   std::unique_ptr<Window> createOffscreenWindow(
       const OffscreenWindowDesc& desc) override;
 
-#if defined(__ANDROID__) || defined(EVI_PLATFORM_LINUX)
+#if defined(__ANDROID__) || defined(EVI_PLATFORM_LINUX) ||                     \
+    defined(EVI_PLATFORM_EXTERNAL)
   /// Called by the platform layer after it created a VkSurfaceKHR for its
   /// native window. The context must have been created with
   /// wantPresentation=true. The window owns the surface from here on and
