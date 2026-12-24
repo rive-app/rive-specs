@@ -297,11 +297,31 @@ static void captureLost(HWND hwnd)
   exitIfOutside(hwnd);
 }
 
+// One move for all an unadjusted lock's mouse reported since the last.
+static void sendLockedMovement(HWND hwnd)
+{
+  POINT at = {}, movement = {};
+  if (s_window == nullptr || !evi::takeLockedMovement(hwnd, &at, &movement))
+  {
+    return;
+  }
+  const float dpi = s_window->dpiScale();
+  evi::PointerEvent e{
+      .x = (float)at.x / dpi,
+      .y = (float)at.y / dpi,
+      .modifiers = currentModifiers(),
+      .movementX = (float)movement.x / dpi,
+      .movementY = (float)movement.y / dpi};
+  s_app->onPointerMove(s_window, e);
+}
+
 static evi::PointerEvent buttonEvent(
     HWND hwnd,
     LPARAM lp,
     evi::PointerButton button)
 {
+  // A press comes after the moves before it.
+  sendLockedMovement(hwnd);
   POINT at = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
   evi::lockedPointerPosition(hwnd, &at);
   const float dpi = s_window->dpiScale();
@@ -503,6 +523,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
       s_app->onPointerMove(s_window, e);
       return 0;
     }
+
+    case WM_INPUT:
+      evi::addLockedMovement((HRAWINPUT)lp);
+      break;
 
     case WM_CAPTURECHANGED:
     {
@@ -946,6 +970,7 @@ int main(int argc, const char* argv[])
     if (s_shouldClose)
       break;
 
+    sendLockedMovement(hwnd);
     evi::pollGamepads(s_app, s_window);
     renderOneFrame();
   }

@@ -198,7 +198,7 @@ bool x11LockedPointerMotion(XMotionEvent& event, int& dx, int& dy)
   return !echo;
 }
 
-bool setPointerLock(bool locked)
+bool setPointerLock(bool locked, bool)
 {
   return waylandActive() ? waylandSetPointerLock(locked)
                          : x11SetPointerLock(x11Context(), locked);

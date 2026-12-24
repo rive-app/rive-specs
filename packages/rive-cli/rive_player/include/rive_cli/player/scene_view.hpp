@@ -372,7 +372,8 @@ public:
 
   // Locks the pointer for a drag or script that asks, and frees it; false
   // when the platform can't. Without one the scene's asks are refused.
-  void setPointerLockCallback(std::function<bool(bool)> callback);
+  using PointerLockCallback = std::function<bool(bool locked, bool unadjusted)>;
+  void setPointerLockCallback(PointerLockCallback callback);
   // The user broke out of the lock, or the window lost the pointer.
   void releasePointerLock();
 
@@ -927,7 +928,7 @@ private:
   void answerPointerLock(bool locked);
   // Tells the scene how many pixels its units are drawn at.
   void syncDeviceScale(evi::Window* window);
-  std::function<bool(bool)> m_pointerLockCallback;
+  PointerLockCallback m_pointerLockCallback;
   bool m_pointerLocked = false;
   // What the cursor property resolved to at bind. Looked up again on each
   // poll rather than held as a pointer: the wrapper owning it can be

@@ -22,7 +22,9 @@ void setCursor(CursorShape shape);
 
 // Hides the pointer and holds it in place, so its moves are read from
 // PointerEvent::movementX and movementY. False where the platform can't.
-bool setPointerLock(bool locked);
+// Unadjusted asks for the mouse's own movement, without the system's
+// acceleration, which a platform that cannot give ignores.
+bool setPointerLock(bool locked, bool unadjusted = false);
 } // namespace evi
 
 #endif

@@ -16,8 +16,15 @@ void applyClientCursor();
 void lockedPointerPosition(HWND hwnd, POINT* at);
 
 // As lockedPointerPosition, with how far the mouse went. False for the move
-// our own recentering sends.
+// our own recentering sends, and for every move of an unadjusted lock.
 bool lockedPointerMove(HWND hwnd, POINT* at, POINT* movement);
+
+// Adds what a WM_INPUT says the mouse did to an unadjusted lock's movement.
+void addLockedMovement(HRAWINPUT input);
+
+// How far an unadjusted lock's pointer went since last asked, with where it
+// froze. False when it has not moved.
+bool takeLockedMovement(HWND hwnd, POINT* at, POINT* movement);
 } // namespace evi
 
 #endif

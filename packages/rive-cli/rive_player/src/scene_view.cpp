@@ -2762,7 +2762,7 @@ void SceneView::setCursorRequest(evi::CursorShape shape)
   }
 }
 
-void SceneView::setPointerLockCallback(std::function<bool(bool)> callback)
+void SceneView::setPointerLockCallback(PointerLockCallback callback)
 {
   m_pointerLockCallback = std::move(callback);
   if (m_lanePreview != nullptr)
@@ -2785,7 +2785,12 @@ void SceneView::syncPointerLock()
   {
     return;
   }
-  m_pointerLocked = m_pointerLockCallback(wanted) && wanted;
+  const bool unadjusted = m_lanePreview != nullptr
+                              ? m_lanePreview->pointerLockUnadjusted()
+                              : m_stateMachine != nullptr &&
+                                    m_stateMachine->pointerLockState()
+                                        .unadjusted;
+  m_pointerLocked = m_pointerLockCallback(wanted, unadjusted) && wanted;
   if (wanted)
   {
     answerPointerLock(m_pointerLocked);

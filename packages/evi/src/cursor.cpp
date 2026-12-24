@@ -10,7 +10,7 @@
 namespace evi
 {
 void setCursor(CursorShape) {}
-bool setPointerLock(bool) { return false; }
+bool setPointerLock(bool, bool) { return false; }
 } // namespace evi
 
 #endif

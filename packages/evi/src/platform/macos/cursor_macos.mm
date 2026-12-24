@@ -55,7 +55,7 @@ void setCursor(CursorShape shape)
   }
 }
 
-bool setPointerLock(bool locked)
+bool setPointerLock(bool locked, bool)
 {
   if (![NSThread isMainThread])
   {

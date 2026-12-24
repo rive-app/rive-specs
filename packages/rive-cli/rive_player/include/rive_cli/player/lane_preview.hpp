@@ -84,6 +84,10 @@ public:
   {
     return !m_stopped && m_lane->answers(m_instance).pointerLockWanted;
   }
+  bool pointerLockUnadjusted() const
+  {
+    return m_lane->answers(m_instance).pointerLockUnadjusted;
+  }
   void pointerLockChanged(bool locked)
   {
     m_lane->pointerLockChanged(m_instance, locked);
