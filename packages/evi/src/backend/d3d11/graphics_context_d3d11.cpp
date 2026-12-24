@@ -4,6 +4,8 @@
 #include "rive/renderer/d3d11/render_context_d3d_impl.hpp"
 #include "rive/renderer/d3d/d3d.hpp"
 #include "../hwnd_util.h"
+#include "../dxgi_frame_latency.h"
+#include "../dxgi_present_times.h"
 #ifdef RIVE_CANVAS
 #include "rive/renderer/ore/ore_context.hpp"
 #include <atomic>
@@ -31,10 +33,17 @@ public:
   uint32_t width() const override { return m_width; }
   uint32_t height() const override { return m_height; }
 
+  void onPresented(std::function<void(double)> handler) override
+  {
+    m_presented = std::move(handler);
+  }
+  std::function<void(double)> takePresented() { return std::move(m_presented); }
+
 private:
   rive::rcp<rive::gpu::RenderTarget> m_renderTarget;
   uint32_t m_width;
   uint32_t m_height;
+  std::function<void(double)> m_presented;
 };
 
 // --------------------------------------------------------------------------
@@ -55,6 +64,7 @@ public:
       , m_width(w)
       , m_height(h)
   {
+    m_latency.attach(m_swapChain.Get());
     createRenderTarget();
   }
 
@@ -94,7 +104,12 @@ public:
       m_riveRenderTarget.reset();
       m_gc->immediateContext()->ClearState();
       m_gc->immediateContext()->Flush();
-      VERIFY_OK(m_swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0));
+      VERIFY_OK(m_swapChain->ResizeBuffers(
+          0,
+          w,
+          h,
+          DXGI_FORMAT_UNKNOWN,
+          DxgiFrameLatency::kSwapChainFlags));
       createRenderTarget();
     }
   }
@@ -102,6 +117,8 @@ public:
   Frame* beginFrame() override
   {
     resizeSurface();
+    m_latency.await();
+    m_presentTimes.poll(m_swapChain.Get());
     m_currentFrame = std::make_unique<D3D11Frame>(
         m_riveRenderTarget,
         m_width,
@@ -114,6 +131,10 @@ public:
     auto* rc = m_gc->renderContext();
     rc->flush({.renderTarget = frame->renderTarget()});
     m_swapChain->Present(1, 0);
+    m_latency.presented();
+    m_presentTimes.presented(
+        m_swapChain.Get(),
+        static_cast<D3D11Frame*>(frame)->takePresented());
     m_currentFrame.reset();
   }
 
@@ -136,6 +157,8 @@ private:
   ComPtr<IDXGISwapChain1> m_swapChain;
   rive::rcp<rive::gpu::RenderTarget> m_riveRenderTarget;
   std::unique_ptr<D3D11Frame> m_currentFrame;
+  DxgiFrameLatency m_latency;
+  DxgiPresentTimes m_presentTimes;
   // Recording reads the size from another thread while a resize writes it.
   std::atomic<uint32_t> m_width;
   std::atomic<uint32_t> m_height;
@@ -177,6 +200,7 @@ std::unique_ptr<Window> D3D11GraphicsContext::createWindowWithHWND(
   swapDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
   swapDesc.BufferCount = 2;
   swapDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  swapDesc.Flags = DxgiFrameLatency::kSwapChainFlags;
 
   ComPtr<IDXGISwapChain1> swapChain;
   m_dxgiFactory->CreateSwapChainForHwnd(

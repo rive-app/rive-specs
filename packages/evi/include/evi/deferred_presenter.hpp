@@ -6,6 +6,7 @@
 #include "rive/renderer/cmd/deferred_session.hpp"
 #include <atomic>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <memory>
 #include <mutex>
@@ -41,6 +42,11 @@ public:
 /// Only a window's first frame, and its first after a drain, records ahead
 /// of its drawable. EVI_DEFERRED_PACED=0 restores the queue, where the UI
 /// thread records up to two frames ahead.
+///
+/// EVI_DEFERRED_LATENCY=<file.csv> writes a row per frame that reached a
+/// display which says when, in evi::hostTime() seconds: when its recording
+/// began and was submitted, when playback took it, had its drawable, had
+/// replayed its draws and had presented, and when it was shown.
 ///
 /// One session per render context: windows are screen targets within it. The
 /// platform loop opens and closes one window at a time, so each close submits
@@ -94,6 +100,9 @@ public:
     uint64_t target;
     uint32_t clearColor;
     RenderMode mode;
+    // For the latency log.
+    double recordedAt;
+    double submittedAt;
   };
 
 private:
@@ -113,6 +122,7 @@ private:
     uint64_t target = 0;
     uint32_t clearColor = 0;
     RenderMode mode = RenderMode::Default;
+    double recordedAt = 0;
     std::unique_ptr<RecordFrame> frame;
   };
 
@@ -168,6 +178,8 @@ private:
   // Playback thread only; caps the dropped draw complaint.
   uint32_t m_dropReports = 0;
   bool m_stop = false;
+  // Null unless EVI_DEFERRED_LATENCY names a file.
+  FILE* m_latencyLog = nullptr;
   std::thread m_thread;
 };
 

@@ -1,4 +1,5 @@
 #include "evi/deferred_presenter.hpp"
+#include "evi/host_time.hpp"
 #include "evi/window.hpp"
 #include "rive/renderer/render_context.hpp"
 #include "rive/renderer/render_canvas.hpp"
@@ -117,6 +118,26 @@ public:
     }
     m_window = it->window;
     m_presented.push_back(target);
+    if (FILE* log = m_presenter->m_latencyLog)
+    {
+      m_times = std::make_shared<Times>();
+      m_times->recorded = it->recordedAt;
+      m_times->submitted = it->submittedAt;
+      m_times->taken = m_takenAt;
+      m_times->begun = hostTime();
+      m_frame->onPresented([log, times = m_times](double shown) {
+        fprintf(
+            log,
+            "%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
+            times->recorded,
+            times->submitted,
+            times->taken,
+            times->begun,
+            times->drawn,
+            times->presented,
+            shown);
+      });
+    }
     return m_frame->beginRiveFrame(m_rc, it->clearColor, it->mode);
   }
 
@@ -174,12 +195,33 @@ public:
     {
       return;
     }
+    if (m_times != nullptr)
+    {
+      m_times->drawn = hostTime();
+    }
     m_window->endFrame(m_frame);
+    if (m_times != nullptr)
+    {
+      m_times->presented = hostTime();
+    }
+    m_times.reset();
     m_window = nullptr;
     m_frame = nullptr;
   }
 
 private:
+  // A window frame's way to the display, for the latency log.
+  struct Times
+  {
+    double recorded = 0;
+    double submitted = 0;
+    double taken = 0;
+    double begun = 0;
+    double drawn = 0;
+    double presented = 0;
+  };
+  std::shared_ptr<Times> m_times;
+  const double m_takenAt = hostTime();
   DeferredPresenter* m_presenter;
   rive::gpu::RenderContext* m_rc;
   const std::vector<DeferredPresenter::PresentTarget>& m_targets;
@@ -251,6 +293,18 @@ DeferredPresenter::DeferredPresenter(rive::gpu::RenderContext* rc)
     , m_paced(pacedByDefault())
 {
   m_session.bindRenderContext(rc);
+  if (const char* path = getenv("EVI_DEFERRED_LATENCY"))
+  {
+    m_latencyLog = fopen(path, "w");
+  }
+  if (m_latencyLog != nullptr)
+  {
+    // A run is often ended from outside, which would lose what is buffered.
+    setvbuf(m_latencyLog, nullptr, _IONBF, 0);
+    fprintf(
+        m_latencyLog,
+        "recorded,submitted,taken,begun,drawn,presented,shown\n");
+  }
   m_thread = std::thread([this]() { playbackLoop(); });
 }
 
@@ -262,6 +316,10 @@ DeferredPresenter::~DeferredPresenter()
   }
   m_hasWork.notify_all();
   m_thread.join();
+  if (m_latencyLog != nullptr)
+  {
+    fclose(m_latencyLog);
+  }
 }
 
 size_t DeferredPresenter::maxQueued() const
@@ -322,6 +380,7 @@ Frame* DeferredPresenter::beginRecord(Window* window)
 {
   TargetState* state = stateFor(window);
   state->frame->sample();
+  state->recordedAt = hostTime();
   m_session.beginTargetFrame(state->target);
   return state->frame.get();
 }
@@ -330,7 +389,12 @@ void DeferredPresenter::endRecord(Window* window)
 {
   TargetState* state = stateFor(window);
   m_recording.push_back(
-      {window, state->target, state->clearColor, state->mode});
+      {window,
+       state->target,
+       state->clearColor,
+       state->mode,
+       state->recordedAt,
+       hostTime()});
   if (m_session.endTargetFrame(state->target))
   {
     submit();

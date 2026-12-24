@@ -1,6 +1,8 @@
 #if defined(EVI_BACKEND_D3D12)
 
 #include "d3d12_frame.h"
+#include "../dxgi_frame_latency.h"
+#include "../dxgi_present_times.h"
 #include "rive/renderer/d3d12/render_context_d3d12_impl.hpp"
 #include "rive/renderer/d3d/d3d.hpp"
 #include "../hwnd_util.h"
@@ -56,6 +58,7 @@ public:
         IID_PPV_ARGS(m_fence.GetAddressOf()));
     m_fenceEvent = CreateEvent(nullptr, FALSE, FALSE, nullptr);
 
+    m_latency.attach(m_swapChain.Get());
     createRenderTargets();
   }
 
@@ -110,8 +113,12 @@ public:
         m_riveRenderTargets[i].reset();
         m_backBuffers[i].Reset();
       }
-      VERIFY_OK(m_swapChain
-                    ->ResizeBuffers(FRAME_COUNT, w, h, DXGI_FORMAT_UNKNOWN, 0));
+      VERIFY_OK(m_swapChain->ResizeBuffers(
+          FRAME_COUNT,
+          w,
+          h,
+          DXGI_FORMAT_UNKNOWN,
+          DxgiFrameLatency::kSwapChainFlags));
       createRenderTargets();
     }
   }
@@ -126,6 +133,8 @@ public:
       m_currentFrame.reset();
     }
     resizeSurface();
+    m_latency.await();
+    m_presentTimes.poll(m_swapChain.Get());
 
     m_frameIndex = m_swapChain->GetCurrentBackBufferIndex();
 
@@ -192,6 +201,8 @@ public:
     m_gc->signalSubmission(d3dFrame->submission());
 
     m_swapChain->Present(1, 0);
+    m_latency.presented();
+    m_presentTimes.presented(m_swapChain.Get(), d3dFrame->takePresented());
 
     // Signal fence.
     ++m_fenceValue;
@@ -240,6 +251,8 @@ private:
   uint64_t m_fenceValues[FRAME_COUNT] = {};
   uint32_t m_frameIndex = 0;
   std::unique_ptr<D3D12Frame> m_currentFrame;
+  DxgiFrameLatency m_latency;
+  DxgiPresentTimes m_presentTimes;
   // Recording reads the size from another thread while a resize writes it.
   std::atomic<uint32_t> m_width;
   std::atomic<uint32_t> m_height;
@@ -323,6 +336,7 @@ std::unique_ptr<Window> D3D12GraphicsContext::createWindowWithHWND(
   swapDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
   swapDesc.BufferCount = FRAME_COUNT;
   swapDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  swapDesc.Flags = DxgiFrameLatency::kSwapChainFlags;
 
   ComPtr<IDXGISwapChain1> swapChain1;
   m_dxgiFactory->CreateSwapChainForHwnd(

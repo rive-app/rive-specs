@@ -7,6 +7,7 @@
 
 #include "graphics_context_d3d12.h"
 #include "rive/renderer/d3d12/render_context_d3d12_impl.hpp"
+#include <functional>
 
 namespace evi
 {
@@ -54,6 +55,12 @@ public:
   // Null copy list: the impl records copies on the direct list too.
   void* riveCommandBuffer() override { return &m_riveCmdLists; }
 
+  void onPresented(std::function<void(double)> handler) override
+  {
+    m_presented = std::move(handler);
+  }
+  std::function<void(double)> takePresented() { return std::move(m_presented); }
+
 private:
   D3D12GraphicsContext* m_gc;
   rive::rcp<rive::gpu::RenderTarget> m_renderTarget;
@@ -62,6 +69,7 @@ private:
   uint64_t m_submission;
   uint32_t m_width;
   uint32_t m_height;
+  std::function<void(double)> m_presented;
 };
 
 } // namespace evi
