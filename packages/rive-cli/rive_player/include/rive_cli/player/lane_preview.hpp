@@ -76,6 +76,7 @@ public:
   void playing(bool on) { m_lane->playing(on); }
 
   void advance(float seconds);
+  bool holdsPasses() const { return m_lane->holdsPasses(); }
   void draw(rive::Renderer& renderer);
   void pointer(rive::ArtboardLane::Pointer kind, rive::Vec2D position, int id);
   void canLockPointer(bool value) { m_lane->canLockPointer(m_instance, value); }

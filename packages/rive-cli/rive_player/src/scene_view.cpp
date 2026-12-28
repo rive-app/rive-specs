@@ -970,7 +970,8 @@ void SceneView::drawDeferred(evi::Window* window, double elapsed)
                          : m_hiddenFrameRate;
     // An undrawn advance's GPU passes all run in the next frame, so more
     // would bury a GPU that is already behind.
-    if (visible && m_display->hasRecordedPasses())
+    if (visible && (m_display->hasRecordedPasses() ||
+                    (m_lanePreview != nullptr && m_lanePreview->holdsPasses())))
     {
       heldRate = 0.0f;
     }
