@@ -72,6 +72,8 @@ public:
   // waiting about a refresh for one is the normal case.
   bool paced() const;
 
+  bool hasRecordedPasses() const;
+
   // A headset for every display made after this to show through, null for
   // none. Set before the display is made.
   static void setXRPresenter(XRPresenter* presenter);

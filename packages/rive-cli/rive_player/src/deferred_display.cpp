@@ -1345,6 +1345,11 @@ bool DeferredDisplay::waitForSlot(double seconds)
   return m_impl->inlineReplay || m_impl->waitForSlot(seconds);
 }
 
+bool DeferredDisplay::hasRecordedPasses() const
+{
+  return !m_impl->session.oreSegments().empty();
+}
+
 bool DeferredDisplay::paced() const
 {
   return !m_impl->inlineReplay && m_impl->paced;

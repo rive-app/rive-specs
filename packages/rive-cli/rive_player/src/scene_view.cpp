@@ -968,6 +968,12 @@ void SceneView::drawDeferred(evi::Window* window, double elapsed)
     float heldRate = visible && period > 0.0 && m_display->paced()
                          ? (float)(1.0 / (1.9 * period))
                          : m_hiddenFrameRate;
+    // An undrawn advance's GPU passes all run in the next frame, so more
+    // would bury a GPU that is already behind.
+    if (visible && m_display->hasRecordedPasses())
+    {
+      heldRate = 0.0f;
+    }
     if (advancing)
     {
       m_undrawnSeconds += elapsed;
