@@ -8,6 +8,7 @@
 #include "rive_cli/player/latency_probe.hpp"
 #include "rive_cli/player/scene_overlay.hpp"
 #include "rive_cli/player/semantics_tree.hpp"
+#include "rive_cli/player/sidecar_asset_loader.hpp"
 #include "rive_cli/player/audio_capture.hpp"
 #include "rive_cli/player/settle_lanes.hpp"
 #include "rive_cli/player/sidecar_asset_loader.hpp"
