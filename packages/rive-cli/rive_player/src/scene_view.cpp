@@ -391,7 +391,9 @@ bool SceneView::load(
     Span<const uint8_t> rivBytes,
     const std::string& assetsDirectory,
     const std::string& preferArtboard,
-    const std::string* cursorProperty)
+    const std::string* cursorProperty,
+    uint64_t cloudEndpoint,
+    uint32_t ffiGrants)
 {
   LoadingTrace total("riv.total");
   if (rivBytes.empty() || m_gc == nullptr)
@@ -476,12 +478,17 @@ bool SceneView::load(
       });
 #endif
   LoadingTrace importTrace("riv.import");
+  FileImportOptions importOptions;
+  importOptions.ffiGrants = ffiGrants;
+  importOptions.cloudEndpoint = cloudEndpoint;
   auto file = File::import(
       rivBytes,
       importFactory,
       &importResult,
       assetLoader,
-      importVM);
+      importVM,
+      false,
+      importOptions);
 #ifdef WITH_RIVE_SCRIPTING_WASM
   WasmScriptingVM::setBootHook({});
 #endif

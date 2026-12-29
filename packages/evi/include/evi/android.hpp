@@ -13,6 +13,12 @@ namespace evi::android
 // cover. Null before the app starts and after it closes.
 ANativeActivity* activity();
 
+// Load an app class on the calling thread, including a native render thread.
+jclass loadClassFromApk(
+    ANativeActivity* activity,
+    JNIEnv* env,
+    const char* name);
+
 // True while the app has a screen to go back to; otherwise back leaves the app.
 void setHandlesBack(bool handles);
 

@@ -208,12 +208,15 @@ public:
   // untouched, its cursor property included, and returns false.
   // cursorProperty is the build's own (rive.yaml's cursor.property) and
   // takes effect only with it, so a rejected build changes nothing; null
-  // keeps whatever setCursorProperty last set.
+  // keeps whatever setCursorProperty last set. cloudEndpoint and ffiGrants
+  // are for the app's own file, never one a host sent.
   bool load(
       rive::Span<const uint8_t> rivBytes,
       const std::string& assetsDirectory,
       const std::string& preferArtboard,
-      const std::string* cursorProperty = nullptr);
+      const std::string* cursorProperty = nullptr,
+      uint64_t cloudEndpoint = 0,
+      uint32_t ffiGrants = 0);
 
   // Drops the scene and its script VMs. What was set on the view stays.
   void unload() { teardownScene(); }

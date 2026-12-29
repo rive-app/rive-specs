@@ -210,7 +210,7 @@ struct ActivityState
 };
 
 // Read a string intent extra from the NativeActivity. Returns empty string
-// if the extra is absent or the JNI call fails.
+// if the extra is absent, the JNI call fails or the app is a store build.
 //
 // Equivalent Java:
 //   String v = activity.getIntent().getStringExtra(name);
@@ -219,6 +219,15 @@ static std::string getIntentStringExtra(
     const char* name)
 {
   std::string result;
+  // Any app on the device can start a store build with extras it chose.
+  if (AAsset* storeBuild = AAssetManager_open(
+          activity->assetManager,
+          "evi_store_build",
+          AASSET_MODE_UNKNOWN))
+  {
+    AAsset_close(storeBuild);
+    return result;
+  }
   JNIEnv* env = nullptr;
   if (activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK)
     return result;
@@ -1018,9 +1027,11 @@ static int targetSdkVersion(ANativeActivity* activity)
 
 // Classes in the APK only load through the activity's class loader. Null,
 // with an error logged, when the APK doesn't carry the class.
-static jclass loadClassFromApk(ANativeActivity* activity, const char* name)
+jclass evi::android::loadClassFromApk(
+    ANativeActivity* activity,
+    JNIEnv* env,
+    const char* name)
 {
-  JNIEnv* env = activity->env;
   jclass activityClass = env->GetObjectClass(activity->clazz);
   jobject loader = env->CallObjectMethod(
       activity->clazz,
@@ -1054,7 +1065,10 @@ static void createBackCallback(ANativeActivity* activity)
       targetSdkVersion(activity) < kAndroid16)
     return;
   JNIEnv* env = activity->env;
-  jclass cls = loadClassFromApk(activity, "app.rive.evi.BackCallback");
+  jclass cls = evi::android::loadClassFromApk(
+      activity,
+      env,
+      "app.rive.evi.BackCallback");
   if (cls == nullptr)
   {
     return;
@@ -1131,7 +1145,10 @@ static void JNICALL onOpenLinkSent(JNIEnv* env, jclass, jstring link)
 static void receiveLinks(ANativeActivity* activity)
 {
   JNIEnv* env = activity->env;
-  jclass cls = loadClassFromApk(activity, "app.rive.evi.EviActivity");
+  jclass cls = evi::android::loadClassFromApk(
+      activity,
+      env,
+      "app.rive.evi.EviActivity");
   if (cls != nullptr)
   {
     JNINativeMethod natives[] = {
@@ -1162,7 +1179,10 @@ static jmethodID s_onScreenKeyboardSetVisible = nullptr;
 static void createOnScreenKeyboard(ANativeActivity* activity)
 {
   JNIEnv* env = activity->env;
-  jclass cls = loadClassFromApk(activity, "app.rive.evi.OnScreenKeyboard");
+  jclass cls = evi::android::loadClassFromApk(
+      activity,
+      env,
+      "app.rive.evi.OnScreenKeyboard");
   jobject keyboard = env->NewObject(
       cls,
       env->GetMethodID(cls, "<init>", "(Landroid/app/Activity;)V"),

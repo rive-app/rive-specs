@@ -15,6 +15,8 @@ namespace rive::cli
 constexpr const char* kDangerouslyFastMarker = "dangerously_fast";
 // Beside an app's riv, lets its scripts fetch, as --allow-net does on the host.
 constexpr const char* kAllowNetMarker = "allow_net";
+// The Cloud engine, namespace and bundled file name for a standalone app.
+constexpr const char* kCloudAsset = "rive_cloud";
 
 // Default port for the dev link. Nothing registers it; it is just out of the
 // way of the usual dev servers.

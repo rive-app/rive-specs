@@ -99,3 +99,4 @@ targets:
       - sdk: CoreGraphics.framework
       - sdk: CoreText.framework
       - sdk: ImageIO.framework
+      - sdk: Security.framework

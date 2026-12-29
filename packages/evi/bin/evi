@@ -183,11 +183,26 @@ if [[ ! -f "dependencies/bin/yq" ]]; then
     chmod +x yq
     popd
 fi
+sha256() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum "$1"
+    else
+        shasum -a 256 "$1"
+    fi | cut -d' ' -f1
+}
+
 # bundletool turns an Android app's files into the .aab Google Play takes.
+BUNDLETOOL_DIGEST=a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
 if [[ $TARGET = "android" && $RUN = "bundle" && ! -f "dependencies/bin/bundletool.jar" ]]; then
     mkdir -p dependencies/bin
     echo Downloading bundletool
-    curl "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar" -L -o dependencies/bin/bundletool.jar
+    curl -fL "https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar" -o dependencies/bin/bundletool.jar.part
+    if [[ $(sha256 dependencies/bin/bundletool.jar.part) != $BUNDLETOOL_DIGEST ]]; then
+        rm -f dependencies/bin/bundletool.jar.part
+        echo "evi: the downloaded bundletool failed its checksum"
+        exit 1
+    fi
+    mv dependencies/bin/bundletool.jar.part dependencies/bin/bundletool.jar
 fi
 # sokol is no longer a dependency — removed in the evi cross-platform rewrite.
 
@@ -247,7 +262,7 @@ fi
 
 # Signing and staging run from inside out/, so paths relative to here must be
 # absolute.
-for key in EVI_ANDROID_KEYSTORE EVI_ASC_KEY_PATH EVI_IOS_PROVISIONING_PROFILE EVI_IOS_ICON EVI_IOS_PLIST EVI_IOS_APP_FILES; do
+for key in EVI_ANDROID_KEYSTORE EVI_ANDROID_APP_FILES EVI_ASC_KEY_PATH EVI_IOS_PROVISIONING_PROFILE EVI_IOS_ICON EVI_IOS_PLIST EVI_IOS_APP_FILES; do
     if [[ -n "${!key:-}" ]]; then
         export $key="$(realpath "${!key}")"
     fi
@@ -265,6 +280,11 @@ if [[ $BUILD_RIVE_ARGS == *--scripting_vm=both* ]]; then
 elif [[ $BUILD_RIVE_ARGS == *--scripting_vm=wasm* ]]; then
     EVI_SCRIPTING_DEFINES=WITH_RIVE_SCRIPTING_WASM
     EVI_LINKER_FLAGS="${EVI_LINKER_FLAGS/ -lluau_vm/} -lwamr"
+fi
+# What the app's own code needs on top, like the frameworks of the host
+# extensions `rive build --ios` compiles in.
+if [[ -n "${EVI_EXTRA_LINKER_FLAGS:-}" ]]; then
+    EVI_LINKER_FLAGS="$EVI_LINKER_FLAGS $EVI_EXTRA_LINKER_FLAGS"
 fi
 export EVI_SCRIPTING_DEFINES
 
@@ -299,12 +319,42 @@ out_binary() {
     fi
 }
 
-sha256() {
-    if command -v sha256sum >/dev/null; then
-        sha256sum "$1"
-    else
-        shasum -a 256 "$1"
-    fi | cut -d' ' -f1
+# Appends what a library's AndroidManifest.xml adds to an app's: its
+# application's children to manifest_application.xml, its queries, features
+# and permissions to manifest_top.xml. Entries are copied, not merged, so the
+# tools attributes that steer Gradle's merger are dropped.
+android_manifest_entries() {
+    # A record is one tag, with the text ahead of it.
+    awk 'BEGIN { RS = ">"; ORS = ">" }
+         held == "" && (comment || /^[^<]*<!--/) { comment = ($0 !~ /--$/); next }
+         held == "" && /^[^<]*<\?/ { next }
+         /=[ \t\r\n]*\047/ {
+             printf "evi: %s quotes a value with an apostrophe, which needs a manifest merger\n", FILENAME > "/dev/stderr"
+             exit 1
+         }
+         # A quoted value can hold the separator.
+         { $0 = held $0; held = "" }
+         gsub(/"/, "\"") % 2 { held = $0 ">"; next }
+         { tag = $0; sub(/^[^<]*/, "", tag) }
+         /tools:(node="(remove|replace)|remove=|replace=)/ {
+             printf "evi: %s removes or replaces an entry, which needs a manifest merger\n", FILENAME > "/dev/stderr"
+             exit 1
+         }
+         { gsub(/[ \t\r\n]+tools:[A-Za-z]+="[^"]*"/, "") }
+         app { if (tag ~ /^<\/application/) app = 0; else print >> "manifest_application.xml"; next }
+         tag ~ /^<application([ \t\r\n\/]|$)/ { app = (tag !~ /\/$/); next }
+         closing == "" && tag ~ /^<(queries|feature-group|uses-feature|(uses-)?permission[a-z0-9-]*)([ \t\r\n\/]|$)/ {
+             match(tag, /^<[a-z0-9-]+/)
+             closing = "</" substr(tag, 2, RLENGTH - 1)
+             if (tag ~ /\/$/) { print >> "manifest_top.xml"; closing = ""; next }
+         }
+         closing != "" { print >> "manifest_top.xml"; if (index(tag, closing) == 1) closing = "" }
+         END {
+             if (held != "") {
+                 printf "evi: %s has an unclosed quote\n", FILENAME > "/dev/stderr"
+                 exit 1
+             }
+         }' "$1"
 }
 
 # A desktop tools app carries our wamrc, which the runtime's tier ladder runs
@@ -765,9 +815,21 @@ EOF
         TITLE_XML=$(printf '%s' "$EVI_APP_TITLE" | sed -e 's/&/\&amp;/g' \
             -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' \
             -e 's/[\\&|]/\\&/g')
+        MANIFEST_EDITS=()
+        if [[ $RUN == "bundle" ]]; then
+            # Google Play refuses a debuggable bundle.
+            MANIFEST_EDITS=(-e 's|android:debuggable="true"|android:debuggable="false"|'
+                            -e 's|android:usesCleartextTraffic="true"|android:usesCleartextTraffic="false"|')
+            # main_android.cpp takes no launch extras in an app that has this.
+            echo 1 > "$APK_DIR/assets/evi_store_build"
+        fi
+        if [[ -n "${EVI_ANDROID_ORIENTATION:-}" ]]; then
+            MANIFEST_EDITS+=(-e "s|android:configChanges=|android:screenOrientation=\"$EVI_ANDROID_ORIENTATION\" android:configChanges=|")
+        fi
         sed -e "s|package=\"[^\"]*\"|package=\"$EVI_APP_ID\"|" \
             -e "s|android:label=\"[^\"]*\"|android:label=\"$TITLE_XML\"|g" \
             -e 's|android:hasCode="false"|android:hasCode="true"|' \
+            "${MANIFEST_EDITS[@]}" \
             "$APP_DIR/android/AndroidManifest.xml" > "$APK_DIR/AndroidManifest.xml"
         pushd "$APK_DIR"
         # Compile the app's Android resources (icons, XML config), if it has any.
@@ -784,11 +846,92 @@ EOF
         fi
         AAPT_LINK=($BT/aapt2 link -I "$PLATFORM_JAR" \
                    --manifest AndroidManifest.xml "${AAPT_VERSION[@]}")
-        mkdir -p java_classes
-        javac --release 11 -nowarn -classpath "$PLATFORM_JAR" -d java_classes \
-            $(find "$EVI_DIR/src/platform/android/java" -name '*.java')
+        # App modules can add Java sources, jars, Android archives and
+        # classpath resources.
+        JAVA_SOURCES=()
+        JAVA_JARS=()
+        JAVA_AARS=()
+        if [[ -f "$APP_DIR/android/evi-java.sh" ]]; then
+            source "$APP_DIR/android/evi-java.sh"
+        fi
+
+        # We have no Gradle, so what an archive holds joins the app here.
+        # EVI_ANDROID_APP_FILES is the app's own folder of the same: res/ and
+        # an AndroidManifest.xml to merge.
+        OVERLAY_RES=()
+        R_PACKAGES=()
+        : > manifest_application.xml
+        : > manifest_top.xml
+        mkdir -p aars
+        for aar in "${JAVA_AARS[@]}"; do
+            # Two libraries can share a file name.
+            name=${#JAVA_JARS[@]}-$(basename "$aar" .aar)
+            unzip -qo "$aar" -d "aars/$name"
+            JAVA_JARS+=("$APK_DIR/aars/$name/classes.jar")
+            for jar in "aars/$name/libs"/*.jar; do
+                if [[ -f $jar ]]; then
+                    JAVA_JARS+=("$APK_DIR/$jar")
+                fi
+            done
+            for so in "aars/$name/jni"/*/*.so; do
+                abi=$(basename "$(dirname "$so")")
+                if [[ -f $so && -d lib/$abi ]]; then
+                    if [[ -e lib/$abi/${so##*/} ]]; then
+                        echo "evi: $aar brings ${so##*/}, which the app already holds"
+                        exit 1
+                    fi
+                    cp "$so" "lib/$abi/"
+                fi
+            done
+            # The app's own assets win, as its resources do.
+            if [[ -d aars/$name/assets ]]; then
+                unzip -qn "$aar" 'assets/*' -d .
+            fi
+            if [[ -n $(find "aars/$name/res" -type f 2>/dev/null | head -1) ]]; then
+                $BT/aapt2 compile --dir "aars/$name/res" -o "aars/$name.zip"
+                OVERLAY_RES+=(-R "aars/$name.zip")
+                R_PACKAGES+=($(sed -n 's/.*package="\([^"]*\)".*/\1/p' \
+                               "aars/$name/AndroidManifest.xml"))
+            fi
+            android_manifest_entries "aars/$name/AndroidManifest.xml"
+        done
+        if [[ -d "${EVI_ANDROID_APP_FILES:-}/res" ]]; then
+            $BT/aapt2 compile --dir "$EVI_ANDROID_APP_FILES/res" -o overlay_res.zip
+            OVERLAY_RES+=(-R overlay_res.zip)
+        fi
+        if [[ -f "${EVI_ANDROID_APP_FILES:-}/AndroidManifest.xml" ]]; then
+            android_manifest_entries "$EVI_ANDROID_APP_FILES/AndroidManifest.xml"
+        fi
+        awk '/<\/application>/ { while ((getline line < "manifest_application.xml") > 0) print line }
+             /<\/manifest>/ { while ((getline line < "manifest_top.xml") > 0) print line }
+             { print }' AndroidManifest.xml |
+            sed "s|\${applicationId}|$EVI_APP_ID|g" > merged_manifest.xml
+        mv merged_manifest.xml AndroidManifest.xml
+        if [[ ${#OVERLAY_RES[@]} -gt 0 ]]; then
+            AAPT_LINK+=(--auto-add-overlay "${OVERLAY_RES[@]}")
+        fi
+        if [[ ${#R_PACKAGES[@]} -gt 0 ]]; then
+            # Archive code looks its resources up in an R class of its own.
+            AAPT_LINK+=(--java r_java --extra-packages "$(IFS=:; echo "${R_PACKAGES[*]}")")
+        fi
+        # Linked ahead of javac, which compiles the R classes it writes. A
+        # bundle takes the manifest and resources in protobuf form.
+        if [[ $RUN == "bundle" ]]; then
+            "${AAPT_LINK[@]}" --proto-format -o proto.apk "${COMPILED_APP_RES[@]}"
+        else
+            "${AAPT_LINK[@]}" -o unsigned.apk "${COMPILED_APP_RES[@]}"
+        fi
+
+        JAVA_CP="$PLATFORM_JAR"
+        for jar in "${JAVA_JARS[@]}"; do
+            JAVA_CP+=":$jar"
+        done
+
+        mkdir -p java_classes r_java
+        javac --release 11 -nowarn -classpath "$JAVA_CP" -d java_classes \
+            $(find "$EVI_DIR/src/platform/android/java" r_java -name '*.java') "${JAVA_SOURCES[@]}"
         $BT/d8 --min-api 24 --lib "$PLATFORM_JAR" --output . \
-            $(find java_classes -name '*.class')
+            $(find java_classes -name '*.class') "${JAVA_JARS[@]}"
 
         # An app signs with its own key by naming it:
         #   EVI_ANDROID_KEYSTORE           path to the keystore
@@ -799,14 +942,16 @@ EOF
         export EVI_ANDROID_KEY_PASSWORD=${EVI_ANDROID_KEY_PASSWORD:-$EVI_ANDROID_KEYSTORE_PASSWORD}
 
         if [[ $RUN == "bundle" ]]; then
-            # A bundle's base module holds what the APK does, with the manifest
-            # and resources in protobuf form and each kind in its own folder.
-            "${AAPT_LINK[@]}" --proto-format -o proto.apk "${COMPILED_APP_RES[@]}"
+            # A bundle's base module holds what the APK does, with each kind
+            # in its own folder.
             mkdir -p base/manifest base/dex
             unzip -q proto.apk -d base
             mv base/AndroidManifest.xml base/manifest/
-            cp classes.dex base/dex/
+            cp classes*.dex base/dex/
             cp -R lib assets base/
+            if [[ -d java_resources ]]; then
+                cp -R java_resources base/root
+            fi
             (cd base && zip -qrD ../base.zip .)
             # Play wants native libraries stored uncompressed on 16 KB page
             # boundaries, so devices with 16 KB pages can load them in place.
@@ -834,8 +979,10 @@ EOF
             exit 0
         fi
 
-        "${AAPT_LINK[@]}" -o unsigned.apk "${COMPILED_APP_RES[@]}"
-        zip unsigned.apk classes.dex
+        zip unsigned.apk classes*.dex
+        if [[ -d java_resources ]]; then
+            (cd java_resources && zip -qrD ../unsigned.apk .)
+        fi
         # Add lib/ and assets/ to the APK. aapt2 link above gave us the base.
         zip -r unsigned.apk lib/ assets/
 

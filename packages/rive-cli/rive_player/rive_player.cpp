@@ -1,4 +1,6 @@
 #include "rive_cli/player/android_processes.hpp"
+#include "rive_cli/player/app_cloud.hpp"
+#include "rive_cli/player/app_runtime_extensions.hpp"
 #include "rive_cli/player/cursor_control.hpp"
 #include "rive_cli/player/live_link.hpp"
 #include "rive_cli/player/lane_preview.hpp"
@@ -433,6 +435,8 @@ public:
 #ifdef RIVE_OPENXR
     rive::cli::beginHeadset(gc);
 #endif
+    // Before any script VM starts, which the first load does.
+    rive::cli::startAppRuntimeExtensions(m_log);
 #if defined(EVI_PLATFORM_ANDROID) && defined(RIVE_AOT_COMPILE_PROCESS)
     if (m_deviceCompile)
     {
@@ -466,22 +470,41 @@ public:
         ScriptingLimits::set(limits);
       }
 #endif
-#ifdef WITH_RIVE_SCRIPTNET
-      if (!m_link && hasMarker(rive::cli::kAllowNetMarker))
-      {
-#ifdef __ANDROID__
-        rive::scriptnet::setJavaVM(evi::android::activity()->vm);
-#endif
-        rive::scriptnet::setProvider(rive::scriptnet::makePlatformProvider());
-      }
-#endif
       std::ifstream file(m_rivPath, std::ios::binary | std::ios::ate);
       if (file)
       {
         std::vector<uint8_t> bytes((size_t)file.tellg());
         file.seekg(0);
         file.read((char*)bytes.data(), (std::streamsize)bytes.size());
-        m_loaded = m_scene->load(bytes, rivDirectory(m_rivPath), m_artboard);
+        uint64_t cloudEndpoint = 0;
+#ifdef WITH_RIVE_SCRIPTNET
+        if (!m_link)
+        {
+          bool allowNet = hasMarker(rive::cli::kAllowNetMarker);
+#if defined(EVI_PLATFORM_ANDROID) || defined(EVI_PLATFORM_IOS)
+          if (!m_sceneProcess && gc && !bytes.empty())
+          {
+            cloudEndpoint = rive::cli::appCloudEndpoint(m_rivPath);
+          }
+#endif
+          if (allowNet || cloudEndpoint)
+          {
+#ifdef EVI_PLATFORM_ANDROID
+            rive::scriptnet::setJavaVM(evi::android::activity()->vm);
+#endif
+            rive::scriptnet::setGeneralFetchEnabled(allowNet);
+            rive::scriptnet::setProvider(
+                rive::scriptnet::makePlatformProvider());
+          }
+        }
+#endif
+        m_loaded = m_scene->load(
+            bytes,
+            rivDirectory(m_rivPath),
+            m_artboard,
+            nullptr,
+            cloudEndpoint,
+            m_link ? 0 : rive::cli::appRuntimeExtensionGrants(m_rivPath));
         if (m_loaded)
         {
           m_artboard.clear();
