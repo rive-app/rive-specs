@@ -526,6 +526,12 @@ static void eviStartNestedLoopTimer()
   return [self draggingUpdated:sender];
 }
 
+- (void)draggingExited:(id<NSDraggingInfo>)sender
+{
+  if (s_app && self.eviWindow)
+    s_app->onFileDragEnd(self.eviWindow);
+}
+
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender
 {
   if ([self draggingUpdated:sender] == NSDragOperationNone)
@@ -542,6 +548,7 @@ static void eviStartNestedLoopTimer()
     event.y = p.y;
     s_app->onFileDrop(self.eviWindow, event);
   }
+  s_app->onFileDragEnd(self.eviWindow);
   return urls.count > 0;
 }
 

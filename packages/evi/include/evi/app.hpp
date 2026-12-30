@@ -144,6 +144,8 @@ public:
     return false;
   }
   virtual void onFileDrop(Window* window, const FileDropEvent& event) {}
+  // A file drag acceptsFileDrop was asked about left the window or dropped.
+  virtual void onFileDragEnd(Window* window) {}
   virtual void onResize(Window* window, const ResizeEvent& event) {}
 
   /// Android's back, while evi::android::setHandlesBack(true).
