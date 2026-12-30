@@ -39,6 +39,7 @@ RUN=
 VERBOSE=
 TOOL=
 BUILDER=ninja
+export IOS_VERSION_MIN=15.0
 for var in "$@"; do
     if [[ $var = "clean" ]]; then
         BUILD_RIVE_ARGS="clean $BUILD_RIVE_ARGS"
@@ -71,11 +72,11 @@ for var in "$@"; do
     fi
     if [[ $var = "ios" ]]; then
         TARGET=ios
-        BUILD_RIVE_ARGS="ios universal $BUILD_RIVE_ARGS"
+        BUILD_RIVE_ARGS="ios universal --ios_version_min=$IOS_VERSION_MIN $BUILD_RIVE_ARGS"
     fi
     if [[ $var = "simulator" ]]; then
         TARGET=iossim
-        BUILD_RIVE_ARGS="iossim universal $BUILD_RIVE_ARGS"
+        BUILD_RIVE_ARGS="iossim universal --ios_version_min=$IOS_VERSION_MIN $BUILD_RIVE_ARGS"
     fi
     if [[ $var = "android" ]]; then
         TARGET=android
@@ -705,7 +706,8 @@ EOF
                 >/dev/null 2>&1
             IFS=$'\t' read -r IOS_DEVICE IOS_UDID _ < <($YQ -p json -o tsv \
                 '.result.devices[]
-                 | select(.connectionProperties.pairingState == "paired"
+                 | select(.hardwareProperties.reality != "simulated"
+                     and .connectionProperties.pairingState == "paired"
                      and .connectionProperties.tunnelState != "unavailable")
                  | [.identifier, .hardwareProperties.udid,
                     .deviceProperties.name]' "$DEVICES_JSON" |
@@ -825,6 +827,10 @@ EOF
         fi
         if [[ -n "${EVI_ANDROID_ORIENTATION:-}" ]]; then
             MANIFEST_EDITS+=(-e "s|android:configChanges=|android:screenOrientation=\"$EVI_ANDROID_ORIENTATION\" android:configChanges=|")
+        fi
+        if [[ -n "${EVI_ANDROID_HIDE_SYSTEM_BARS:-}" ]]; then
+            MANIFEST_EDITS+=(-e "s|android:configChanges=|android:theme=\"@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen\" android:configChanges=|")
+            echo 1 > "$APK_DIR/assets/evi_hide_system_bars"
         fi
         sed -e "s|package=\"[^\"]*\"|package=\"$EVI_APP_ID\"|" \
             -e "s|android:label=\"[^\"]*\"|android:label=\"$TITLE_XML\"|g" \

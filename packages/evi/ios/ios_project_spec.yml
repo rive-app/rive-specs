@@ -3,7 +3,7 @@ targets:
   ${APP_NAME}:
     type: application
     platform: iOS
-    deploymentTarget: "15.0"
+    deploymentTarget: "${IOS_VERSION_MIN}"
     sources:
       - dummy.cpp
       # main_ios.mm must compile with UIKit / PrivateFrameworks search paths

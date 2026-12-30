@@ -209,6 +209,18 @@ struct ActivityState
   std::vector<evi::android::InputRecord> pendingInput;
 };
 
+static bool hasAsset(ANativeActivity* activity, const char* name)
+{
+  AAsset* asset = AAssetManager_open(
+      activity->assetManager,
+      name,
+      AASSET_MODE_UNKNOWN);
+  if (asset == nullptr)
+    return false;
+  AAsset_close(asset);
+  return true;
+}
+
 // Read a string intent extra from the NativeActivity. Returns empty string
 // if the extra is absent, the JNI call fails or the app is a store build.
 //
@@ -220,14 +232,8 @@ static std::string getIntentStringExtra(
 {
   std::string result;
   // Any app on the device can start a store build with extras it chose.
-  if (AAsset* storeBuild = AAssetManager_open(
-          activity->assetManager,
-          "evi_store_build",
-          AASSET_MODE_UNKNOWN))
-  {
-    AAsset_close(storeBuild);
+  if (hasAsset(activity, "evi_store_build"))
     return result;
-  }
   JNIEnv* env = nullptr;
   if (activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK)
     return result;
@@ -1191,6 +1197,19 @@ static void createOnScreenKeyboard(ANativeActivity* activity)
   s_onScreenKeyboardSetVisible = env->GetMethodID(cls, "setVisible", "(Z)V");
 }
 
+static void hideSystemBars(ANativeActivity* activity)
+{
+  JNIEnv* env = activity->env;
+  jclass cls = evi::android::loadClassFromApk(
+      activity,
+      env,
+      "app.rive.evi.SystemBars");
+  env->CallStaticVoidMethod(
+      cls,
+      env->GetStaticMethodID(cls, "keepHidden", "(Landroid/app/Activity;)V"),
+      activity->clazz);
+}
+
 void evi::setOnScreenKeyboardVisible(bool visible)
 {
   JNIEnv* env = nullptr;
@@ -1289,6 +1308,8 @@ void ANativeActivity_onCreate(
   s_activity.store(activity);
   createBackCallback(activity);
   createOnScreenKeyboard(activity);
+  if (hasAsset(activity, "evi_hide_system_bars"))
+    hideSystemBars(activity);
 
   auto* state = new ActivityState();
   state->activity = activity;
