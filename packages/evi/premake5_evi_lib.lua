@@ -32,6 +32,7 @@ do
         evi .. '/src/deferred_presenter.cpp',
         evi .. '/src/graphics_context_factory.cpp',
         evi .. '/src/screenshot.cpp',
+        evi .. '/src/system_fonts.cpp',
         evi .. '/src/clipboard.cpp',
         evi .. '/src/appearance.cpp',
         evi .. '/src/attention.cpp',

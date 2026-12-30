@@ -394,6 +394,7 @@ do
             'src/platform/macos/attention_macos.mm',
             'src/platform/macos/clipboard_macos.mm',
             'src/platform/macos/cursor_macos.mm',
+            'src/platform/macos/system_fonts_macos.mm',
             'src/backend/metal/**.mm',
             'test/**.cpp',
         })
