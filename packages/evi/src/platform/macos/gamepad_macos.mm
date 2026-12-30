@@ -6,6 +6,7 @@
 #import <GameController/GameController.h>
 
 #include <array>
+#include <utility>
 #include <vector>
 
 namespace evi
@@ -33,6 +34,15 @@ float buttonValue(GCControllerButtonInput* button)
   return button != nil ? button.value : 0.f;
 }
 
+// GameController names these pads' face buttons by printed letter, so its
+// buttonA is the right button rather than the bottom one.
+bool hasNintendoFaceButtons(GCController* controller)
+{
+  NSString* category = controller.productCategory;
+  return [category isEqualToString:@"Switch Pro Controller"] ||
+         [category isEqualToString:@"Nintendo Switch Joy-Con (L/R)"];
+}
+
 // Reads a controller's extended gamepad into the W3C standard layout. The y
 // axes are negated so down is positive, matching the W3C convention.
 void readStandardLayout(
@@ -44,6 +54,11 @@ void readStandardLayout(
   buttons[1] = buttonValue(pad.buttonB);
   buttons[2] = buttonValue(pad.buttonX);
   buttons[3] = buttonValue(pad.buttonY);
+  if (hasNintendoFaceButtons(pad.controller))
+  {
+    std::swap(buttons[0], buttons[1]);
+    std::swap(buttons[2], buttons[3]);
+  }
   buttons[4] = buttonValue(pad.leftShoulder);
   buttons[5] = buttonValue(pad.rightShoulder);
   buttons[6] = buttonValue(pad.leftTrigger);
