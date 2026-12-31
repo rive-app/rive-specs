@@ -1,10 +1,6 @@
 #include "evi/appearance.hpp"
 
-#ifdef __APPLE__
-#include <TargetConditionals.h>
-#endif
-
-#if !defined(__APPLE__) || !TARGET_OS_OSX
+#if !defined(__APPLE__)
 
 namespace evi
 {

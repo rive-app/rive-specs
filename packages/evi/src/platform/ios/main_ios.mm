@@ -9,12 +9,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "evi/app.hpp"
+#include "evi/appearance.hpp"
 #include "evi/backend.hpp"
+#include "evi/clipboard.hpp"
+#include "evi/deferred_presenter.hpp"
 #include "evi/on_screen_keyboard.hpp"
+#include "evi/restart.hpp"
+#include "evi/safe_area.hpp"
 #include "../../backend/metal/graphics_context_metal.h"
 
 extern bool loadResourcesSync(evi::App* app);
@@ -27,6 +33,7 @@ static evi::Window* s_window = nullptr;
 static std::unique_ptr<evi::App> s_appOwner;
 static std::unique_ptr<evi::GraphicsContext> s_gcOwner;
 static std::unique_ptr<evi::Window> s_windowOwner;
+static std::optional<std::vector<std::string>> s_restartArgs;
 
 // --------------------------------------------------------------------------
 // Argument parsing — on iOS argv comes through via the usual main(argc,argv)
@@ -94,6 +101,7 @@ static std::string documentsDir()
 @interface EviMetalView : UIView <UIKeyInput>
 @property(nonatomic, readonly) CAMetalLayer* metalLayer;
 @property(nonatomic) BOOL showsOnScreenKeyboard;
+@property(nonatomic) CGFloat keyboardHeight;
 - (void)fitDrawable;
 @end
 
@@ -308,6 +316,76 @@ void evi::setOnScreenKeyboardVisible(bool visible)
   [s_metalView reloadInputViews];
 }
 
+evi::SafeArea evi::safeArea()
+{
+  UIEdgeInsets insets = s_metalView.safeAreaInsets;
+  CGFloat keyboard = s_metalView.keyboardHeight;
+  return {
+      .top = (float)insets.top,
+      .left = (float)insets.left,
+      .bottom = (float)MAX(insets.bottom, keyboard),
+      .right = (float)insets.right,
+      .keyboard = keyboard > insets.bottom};
+}
+
+std::string evi::clipboardText()
+{
+  NSString* text = UIPasteboard.generalPasteboard.string;
+  return text != nil ? std::string(text.UTF8String) : std::string();
+}
+
+void evi::setClipboardText(const std::string& text)
+{
+  UIPasteboard.generalPasteboard.string = @(text.c_str());
+}
+
+// The scene's, since the app may have set its window's.
+evi::Appearance evi::systemAppearance()
+{
+  return s_metalView.window.windowScene.traitCollection.userInterfaceStyle ==
+                 UIUserInterfaceStyleLight
+             ? evi::Appearance::light
+             : evi::Appearance::dark;
+}
+
+void evi::setAppAppearance(std::optional<evi::Appearance> appearance)
+{
+  s_metalView.window
+      .overrideUserInterfaceStyle = !appearance.has_value()
+                                        ? UIUserInterfaceStyleUnspecified
+                                    : *appearance == evi::Appearance::dark
+                                        ? UIUserInterfaceStyleDark
+                                        : UIUserInterfaceStyleLight;
+}
+
+void evi::restartApp(std::vector<std::string> args)
+{
+  s_restartArgs = std::move(args);
+}
+
+static void drainFrames()
+{
+  if (evi::DeferredPresenter* presenter = s_gcOwner != nullptr
+                                              ? s_gcOwner->deferredPresenter()
+                                              : nullptr)
+  {
+    presenter->drain();
+  }
+}
+
+static void sendResize()
+{
+  if (s_app == nullptr || s_window == nullptr)
+  {
+    return;
+  }
+  s_app->onResize(
+      s_window,
+      {.width = s_window->width(),
+       .height = s_window->height(),
+       .dpiScale = s_window->dpiScale()});
+}
+
 @implementation EviMetalView
 
 + (Class)layerClass
@@ -330,15 +408,37 @@ void evi::setOnScreenKeyboardVisible(bool visible)
   {
     return;
   }
+  drainFrames();
   layer.drawableSize = size;
-  if (s_app != nullptr && s_window != nullptr)
-  {
-    evi::ResizeEvent e{
-        .width = s_window->width(),
-        .height = s_window->height(),
-        .dpiScale = s_window->dpiScale()};
-    s_app->onResize(s_window, e);
-  }
+  sendResize();
+}
+
+- (void)safeAreaInsetsDidChange
+{
+  [super safeAreaInsetsDidChange];
+  sendResize();
+}
+
+- (void)keyboardWillChangeFrame:(NSNotification*)notification
+{
+  CGRect frame = [notification.userInfo[UIKeyboardFrameEndUserInfoKey]
+      CGRectValue];
+  frame = [self convertRect:frame
+        fromCoordinateSpace:self.window.screen.coordinateSpace];
+  // An iPad's floating keyboard lies over the app instead.
+  bool docked = CGRectGetMaxY(frame) >= CGRectGetMaxY(self.bounds) &&
+                CGRectGetWidth(frame) >= CGRectGetWidth(self.bounds);
+  self.keyboardHeight = docked ? MAX(0,
+                                     CGRectGetMaxY(self.bounds) -
+                                         CGRectGetMinY(frame))
+                               : 0;
+  sendResize();
+}
+
+- (void)keyboardWillHide:(NSNotification*)notification
+{
+  self.keyboardHeight = 0;
+  sendResize();
 }
 
 - (void)layoutSubviews
@@ -373,21 +473,28 @@ void evi::setOnScreenKeyboardVisible(bool visible)
   }
 }
 
-- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
+- (void)endTouches:(NSSet<UITouch*>*)touches cancelled:(BOOL)cancelled
 {
   for (UITouch* touch in touches)
   {
     if (s_app != nullptr && s_window != nullptr)
     {
-      s_app->onPointerUp(s_window, pointerForTouch(touch, self));
+      evi::PointerEvent pointer = pointerForTouch(touch, self);
+      pointer.cancelled = cancelled;
+      s_app->onPointerUp(s_window, pointer);
     }
     s_touchIndices.erase((__bridge const void*)touch);
   }
 }
 
+- (void)touchesEnded:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
+{
+  [self endTouches:touches cancelled:NO];
+}
+
 - (void)touchesCancelled:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event
 {
-  [self touchesEnded:touches withEvent:event];
+  [self endTouches:touches cancelled:YES];
 }
 
 // UIKit sends hardware key presses to the first responder only.
@@ -418,6 +525,26 @@ void evi::setOnScreenKeyboardVisible(bool visible)
 - (UITextAutocorrectionType)autocorrectionType
 {
   return UITextAutocorrectionTypeNo;
+}
+
+- (UITextSpellCheckingType)spellCheckingType
+{
+  return UITextSpellCheckingTypeNo;
+}
+
+- (UITextSmartQuotesType)smartQuotesType
+{
+  return UITextSmartQuotesTypeNo;
+}
+
+- (UITextSmartDashesType)smartDashesType
+{
+  return UITextSmartDashesTypeNo;
+}
+
+- (UITextSmartInsertDeleteType)smartInsertDeleteType
+{
+  return UITextSmartInsertDeleteTypeNo;
 }
 
 // The on-screen keyboard types through these three. Hardware keys don't: they
@@ -469,6 +596,29 @@ void evi::setOnScreenKeyboardVisible(bool visible)
 
 @end
 
+static void remakeApp(const std::vector<std::string>& args)
+{
+  s_app->onDestroy();
+  s_app = nullptr;
+  s_appOwner.reset();
+  evi::dropMainThreadTasks();
+  evi::setOnScreenKeyboardVisible(false);
+  s_appOwner = evi_make_app();
+  std::vector<const char*> argv;
+  for (const std::string& arg : args)
+  {
+    argv.push_back(arg.c_str());
+  }
+  if (!s_appOwner->onArgs({argv.data(), argv.size()}) ||
+      !loadResourcesSync(s_appOwner.get()))
+  {
+    NSLog(@"evi: the app did not start again");
+    exit(1);
+  }
+  s_app = s_appOwner.get();
+  s_app->onCreate(s_gcOwner.get(), s_window);
+}
+
 // --------------------------------------------------------------------------
 // View controller with the Metal view.
 // --------------------------------------------------------------------------
@@ -487,6 +637,15 @@ void evi::setOnScreenKeyboardVisible(bool visible)
   self.view.backgroundColor = [UIColor blackColor];
   self.metalView = (EviMetalView*)self.view;
   s_metalView = self.metalView;
+  NSNotificationCenter* center = NSNotificationCenter.defaultCenter;
+  [center addObserver:self.metalView
+             selector:@selector(keyboardWillChangeFrame:)
+                 name:UIKeyboardWillChangeFrameNotification
+               object:nil];
+  [center addObserver:self.metalView
+             selector:@selector(keyboardWillHide:)
+                 name:UIKeyboardWillHideNotification
+               object:nil];
 }
 
 - (void)displayTick
@@ -495,11 +654,28 @@ void evi::setOnScreenKeyboardVisible(bool visible)
   double elapsed = self.lastTime > 0 ? (now - self.lastTime) : 1.0 / 60.0;
   self.lastTime = now;
   evi::runMainThreadTasks();
+  if (s_restartArgs.has_value())
+  {
+    remakeApp(*std::exchange(s_restartArgs, std::nullopt));
+  }
   if (s_window && s_app)
   {
     if (s_app->appDrivesFrames())
     {
       s_app->onDraw(s_window, nullptr, elapsed);
+      return;
+    }
+    if (!s_app->needsFrame(s_window))
+    {
+      return;
+    }
+    if (evi::DeferredPresenter* presenter = s_gcOwner->deferredPresenter())
+    {
+      if (presenter->canAccept(s_window))
+      {
+        s_app->onDraw(s_window, presenter->beginRecord(s_window), elapsed);
+        presenter->endRecord(s_window);
+      }
       return;
     }
     auto* frame = s_window->beginFrame();
@@ -516,6 +692,8 @@ void evi::setOnScreenKeyboardVisible(bool visible)
   self.displayLink = [CADisplayLink
       displayLinkWithTarget:self
                    selector:@selector(displayTick)];
+  // Past 60 only where the app's Info.plist allows it.
+  self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake(60, 120, 120);
   [self.displayLink addToRunLoop:NSRunLoop.mainRunLoop
                          forMode:NSDefaultRunLoopMode];
 }
@@ -588,12 +766,25 @@ void evi::setOnScreenKeyboardVisible(bool visible)
 - (void)sceneDidEnterBackground:(UIScene*)scene
 {
   self.vc.displayLink.paused = YES;
+  drainFrames();
 }
 
 - (void)sceneWillEnterForeground:(UIScene*)scene
 {
   self.vc.lastTime = 0;
   self.vc.displayLink.paused = NO;
+}
+
+- (void)windowScene:(UIWindowScene*)windowScene
+    didUpdateCoordinateSpace:(id<UICoordinateSpace>)previousCoordinateSpace
+        interfaceOrientation:(UIInterfaceOrientation)previousOrientation
+             traitCollection:(UITraitCollection*)previousTraits
+{
+  if (s_app && previousTraits.userInterfaceStyle !=
+                   windowScene.traitCollection.userInterfaceStyle)
+  {
+    s_app->onAppearanceChanged();
+  }
 }
 
 - (void)sceneDidBecomeActive:(UIScene*)scene
@@ -629,6 +820,7 @@ void evi::setOnScreenKeyboardVisible(bool visible)
 
 - (void)applicationWillTerminate:(UIApplication*)application
 {
+  drainFrames();
   if (s_app)
     s_app->onDestroy();
   s_windowOwner.reset();

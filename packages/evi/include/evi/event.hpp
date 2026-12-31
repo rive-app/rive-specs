@@ -186,6 +186,8 @@ struct PointerEvent
   // Zero where the platform does not say.
   float movementX = 0;
   float movementY = 0;
+  // A finger that did not lift: the system took the touch over. iOS only.
+  bool cancelled = false;
 };
 
 // Incremental pinch zoom, separate from two-finger scroll/pan. Coordinates

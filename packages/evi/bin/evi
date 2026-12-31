@@ -282,6 +282,11 @@ elif [[ $BUILD_RIVE_ARGS == *--scripting_vm=wasm* ]]; then
     EVI_SCRIPTING_DEFINES=WITH_RIVE_SCRIPTING_WASM
     EVI_LINKER_FLAGS="${EVI_LINKER_FLAGS/ -lluau_vm/} -lwamr"
 fi
+# The app's own libraries and frameworks, which its iOS target links itself.
+EVI_LINKER_FLAGS="$EVI_LINKER_FLAGS $($YQ '.iosLinkerFlags // ""' "$APP_DIR/evi.yml")"
+if [[ $EVI_APP_TOOLS == true ]]; then
+    EVI_SCRIPTING_DEFINES="$EVI_SCRIPTING_DEFINES WITH_RIVE_TOOLS"
+fi
 # What the app's own code needs on top, like the frameworks of the host
 # extensions `rive build --ios` compiles in.
 if [[ -n "${EVI_EXTRA_LINKER_FLAGS:-}" ]]; then

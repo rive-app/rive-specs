@@ -1,10 +1,6 @@
 #include "evi/clipboard.hpp"
 
-#ifdef __APPLE__
-#include <TargetConditionals.h>
-#endif
-
-#if (!defined(__APPLE__) || !TARGET_OS_OSX) && !defined(EVI_PLATFORM_LINUX)
+#if !defined(__APPLE__) && !defined(EVI_PLATFORM_LINUX)
 
 namespace evi
 {

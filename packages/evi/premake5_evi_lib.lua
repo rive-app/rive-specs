@@ -38,6 +38,7 @@ do
         evi .. '/src/attention.cpp',
         evi .. '/src/cursor.cpp',
         evi .. '/src/on_screen_keyboard.cpp',
+        evi .. '/src/safe_area.cpp',
         evi .. '/src/main_thread.cpp',
     })
 
@@ -51,13 +52,14 @@ do
         })
     end
 
-    -- iOS — only the backend (Metal) goes in the static lib; main_ios.mm
+    -- iOS — only the backend (Metal) and the fonts go in the static lib; main_ios.mm
     -- lives in the XcodeGen-generated project so xcodebuild compiles it
     -- with the right UIKit/PrivateFrameworks search paths.
     filter({ 'system:ios' })
     do
         defines({ 'EVI_PLATFORM_IOS', 'EVI_BACKEND_METAL' })
         files({
+            evi .. '/src/platform/macos/system_fonts_macos.mm',
             evi .. '/src/backend/metal/**.mm',
         })
     end

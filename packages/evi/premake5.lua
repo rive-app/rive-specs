@@ -40,6 +40,16 @@ if _OPTIONS['with_vulkan'] then
     end
 end
 
+-- The runtime draws iOS's emoji, which are not PNGs, only with this set.
+project('rive')
+do
+    filter({ 'system:ios' })
+    do
+        defines({ 'RIVE_IMAGEIO' })
+    end
+    filter({})
+end
+
 function file_exists(name)
     local f = io.open(name, 'r')
     if f ~= nil then

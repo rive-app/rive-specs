@@ -31,6 +31,13 @@ void postToMainThread(std::function<void()> task)
   }
 }
 
+void dropMainThreadTasks()
+{
+  std::vector<std::function<void()>> tasks;
+  std::lock_guard<std::mutex> lock(s_mutex);
+  tasks.swap(s_tasks);
+}
+
 void runMainThreadTasks()
 {
   s_wakePending.store(false);

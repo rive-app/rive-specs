@@ -56,7 +56,7 @@ targets:
         # force_load dance is needed. -ObjC pulls any static-lib Obj-C
         # categories (e.g. Metal helpers) into the final binary.
         OTHER_LDFLAGS: "-ObjC ${EVI_LINKER_FLAGS}"
-        HEADER_SEARCH_PATHS: "${EVI_DIR}/include ${EVI_DIR}/../runtime/renderer/include ${EVI_DIR}/../runtime/include"
+        HEADER_SEARCH_PATHS: "${APP_DIR}/include ${EVI_DIR}/include ${EVI_DIR}/../runtime/renderer/include ${EVI_DIR}/../runtime/include"
         # Enable ARC for the .mm (same as the premake side).
         CLANG_ENABLE_OBJC_ARC: "YES"
         CLANG_CXX_LANGUAGE_STANDARD: "c++17"
