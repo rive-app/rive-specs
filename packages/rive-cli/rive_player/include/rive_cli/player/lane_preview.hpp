@@ -78,7 +78,11 @@ public:
   void advance(float seconds);
   bool holdsPasses() const { return m_lane->holdsPasses(); }
   void draw(rive::Renderer& renderer);
-  void pointer(rive::ArtboardLane::Pointer kind, rive::Vec2D position, int id);
+  void pointer(
+      rive::ArtboardLane::Pointer kind,
+      rive::Vec2D position,
+      int id,
+      rive::PointerButton button = rive::PointerButton::primary);
   void canLockPointer(bool value) { m_lane->canLockPointer(m_instance, value); }
   // Whether the scene wants the pointer locked, as far as the lane has said.
   bool pointerLockWanted() const

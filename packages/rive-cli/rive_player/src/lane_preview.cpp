@@ -361,9 +361,13 @@ void LanePreview::draw(Renderer& renderer)
   heedStop();
 }
 
-void LanePreview::pointer(ArtboardLane::Pointer kind, Vec2D position, int id)
+void LanePreview::pointer(
+    ArtboardLane::Pointer kind,
+    Vec2D position,
+    int id,
+    PointerButton button)
 {
-  m_lane->pointer(m_instance, kind, position, id);
+  m_lane->pointer(m_instance, kind, position, id, button);
   // A move comes most frames and moves no focus: its answer is not waited on.
   m_inputUnanswered = m_inputUnanswered ||
                       (kind != ArtboardLane::Pointer::move &&

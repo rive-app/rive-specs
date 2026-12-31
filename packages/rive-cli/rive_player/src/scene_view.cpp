@@ -3054,6 +3054,26 @@ void SceneView::eventUrl(const std::string& url)
   m_log.appendSystem((opened ? "open " : "url ") + url);
 }
 
+namespace
+{
+// A button evi has no name for, a mouse's back button say, presses as the
+// primary one.
+rive::PointerButton translateButton(evi::PointerButton button)
+{
+  switch (button)
+  {
+    case evi::PointerButton::Middle:
+      return rive::PointerButton::middle;
+    case evi::PointerButton::Right:
+      return rive::PointerButton::secondary;
+    case evi::PointerButton::Left:
+    case evi::PointerButton::None:
+      return rive::PointerButton::primary;
+  }
+  return rive::PointerButton::primary;
+}
+} // namespace
+
 void SceneView::pointerDown(evi::Window* window, const evi::PointerEvent& event)
 {
   selectViews(true);
@@ -3064,13 +3084,17 @@ void SceneView::pointerDown(evi::Window* window, const evi::PointerEvent& event)
     m_lanePreview->pointer(
         ArtboardLane::Pointer::down,
         m_lastPointer,
-        (int)event.touchIndex);
+        (int)event.touchIndex,
+        translateButton(event.button));
   }
   else if (m_stateMachine != nullptr)
   {
     m_lastPointer = toArtboard(window, event.x, event.y);
     syncDeviceScale(window);
-    m_stateMachine->pointerDown(m_lastPointer, (int)event.touchIndex);
+    m_stateMachine->pointerDown(
+        m_lastPointer,
+        (int)event.touchIndex,
+        translateButton(event.button));
     syncPointerLock();
   }
 }
@@ -3189,7 +3213,11 @@ void SceneView::pointerUp(evi::Window* window, const evi::PointerEvent& event)
   {
     m_lastPointer = toArtboard(window, event.x, event.y);
     int id = (int)event.touchIndex;
-    m_lanePreview->pointer(ArtboardLane::Pointer::up, m_lastPointer, id);
+    m_lanePreview->pointer(
+        ArtboardLane::Pointer::up,
+        m_lastPointer,
+        id,
+        translateButton(event.button));
     // As liftFinger: a lifted finger also leaves.
     if (event.kind != evi::PointerKind::mouse)
     {
@@ -3204,7 +3232,7 @@ void SceneView::pointerUp(evi::Window* window, const evi::PointerEvent& event)
   m_lastPointer = toArtboard(window, event.x, event.y);
   if (event.kind == evi::PointerKind::mouse)
   {
-    m_stateMachine->pointerUp(m_lastPointer);
+    m_stateMachine->pointerUp(m_lastPointer, 0, translateButton(event.button));
   }
   else
   {
