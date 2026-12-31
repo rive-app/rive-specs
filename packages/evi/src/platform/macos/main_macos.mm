@@ -2005,14 +2005,25 @@ int main(int argc, const char* argv[])
     applyMenu(app->menu());
     app->consumeMenuDirty();
 
-    [primary->nsWindow makeKeyAndOrderFront:nil];
-    [NSApp activateIgnoringOtherApps:YES];
-    if (app->wantsFullscreen())
-    {
-      primary->nsWindow
-          .collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
-      [primary->nsWindow toggleFullScreen:nil];
-    }
+    // A Terminal launch promotes a command-line process to a regular app.
+    // Let AppKit pump events before requesting activation, then make the
+    // primary window key so its first click reaches the content view.
+    NSWindow* window = primary->nsWindow;
+    const bool fullscreen = app->wantsFullscreen();
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (s_quitRequested || s_app == nullptr)
+      {
+        return;
+      }
+      [NSApp activateIgnoringOtherApps:YES];
+      [window makeKeyAndOrderFront:nil];
+      if (fullscreen)
+      {
+        window
+            .collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+        [window toggleFullScreen:nil];
+      }
+    });
 
     s_lastFrameTime = CFAbsoluteTimeGetCurrent();
     eviStartNestedLoopTimer();

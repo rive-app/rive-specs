@@ -519,6 +519,18 @@ private:
     switch (stage)
     {
       case 20:
+      {
+        // Check startup before a resize or full-screen toggle can repair focus.
+        check(
+            "app active and primary window key at startup",
+            NSApp.active && ns.keyWindow,
+            "");
+        const int before = m_downCalls;
+        sendPress(window, 400, 300);
+        check(
+            "first content press reaches the app",
+            m_downCalls == before + 1,
+            "");
         checkGeometry(window, "standard", false);
         capture(window, "1_standard");
         {
@@ -530,6 +542,7 @@ private:
           window->setSize(960, 600);
         }
         break;
+      }
       case 40:
         check(
             "integrated style reported back",
