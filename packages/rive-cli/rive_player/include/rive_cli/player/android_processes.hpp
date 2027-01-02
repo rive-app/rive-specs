@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <thread>
 #include <vector>
 
 // The sandboxed processes an Android app gives a file's scripts: one for each
@@ -49,6 +50,21 @@ size_t uncompiledBytes(const std::vector<std::vector<uint8_t>>& modules);
 bool compileModules(
     const std::vector<std::vector<uint8_t>>& modules,
     const std::atomic<bool>* cancel = nullptr);
+
+// Compiles a file's scripts on a thread of its own, until done or destroyed.
+class ScriptCompile
+{
+public:
+  explicit ScriptCompile(std::vector<uint8_t> riv);
+  ~ScriptCompile();
+
+  bool done() const { return m_done.load(); }
+
+private:
+  std::atomic<bool> m_cancel{false};
+  std::atomic<bool> m_done{false};
+  std::thread m_thread;
+};
 #endif
 } // namespace rive::cli
 #endif

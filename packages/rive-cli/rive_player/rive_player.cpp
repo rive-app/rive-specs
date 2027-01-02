@@ -23,16 +23,24 @@
 #include "evi/android.hpp"
 #endif
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
+
+#if defined(EVI_PLATFORM_ANDROID) && defined(RIVE_AOT_COMPILE_PROCESS) &&      \
+    defined(RIVE_PROCESS_SCENE)
+#define RIVE_PLAYER_COMPILES_AHEAD
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -498,17 +506,19 @@ public:
           }
         }
 #endif
-        m_loaded = m_scene->load(
-            bytes,
-            rivDirectory(m_rivPath),
-            m_artboard,
-            nullptr,
-            cloudEndpoint,
-            m_link ? 0 : rive::cli::appRuntimeExtensionGrants(m_rivPath));
-        if (m_loaded)
-        {
-          m_artboard.clear();
-        }
+        loadCompiled(bytes, [this, bytes, cloudEndpoint] {
+          m_loaded = m_scene->load(
+              bytes,
+              rivDirectory(m_rivPath),
+              m_artboard,
+              nullptr,
+              cloudEndpoint,
+              m_link ? 0 : rive::cli::appRuntimeExtensionGrants(m_rivPath));
+          if (m_loaded)
+          {
+            m_artboard.clear();
+          }
+        });
       }
       else
       {
@@ -538,6 +548,9 @@ public:
     m_log.setClient(nullptr);
     teeStderr(nullptr);
     m_client.reset();
+#ifdef RIVE_PLAYER_COMPILES_AHEAD
+    m_compile.reset();
+#endif
     m_scene.reset();
 #ifdef RIVE_OPENXR
     rive::cli::endHeadset();
@@ -570,39 +583,21 @@ public:
         {
           storeArtifacts(m_aotDirectory, *build);
         }
-#ifdef WITH_RIVE_SCRIPTING_WASM
-        // The limits the host played this build under.
-        static const uint32_t metered = ScriptingLimits::get().mainCallBudgetMs;
-        ScriptingLimits limits = ScriptingLimits::get();
-        limits.mainCallBudgetMs = build->unmetered ? 0 : metered;
-        ScriptingLimits::set(limits);
-#endif
-        // The project's main artboard only decides the first scene;
-        // after that a rebuild keeps whatever is showing.
-        std::string prefer = m_artboard;
-        if (prefer.empty() && !m_loaded)
-        {
-          prefer = build->artboard;
-        }
-        // The build's cursor property lands with it, so a rejected
-        // build leaves the old scene's alone.
-        if (m_scene->load(build->riv, "", prefer, &build->cursorProperty))
-        {
-          // Served builds carry the watermark: play it once per launch.
-          if (auto* artboard = m_scene->artboard();
-              artboard != nullptr && artboard->watermark() != nullptr)
-          {
-            if (m_servedSplashShown)
-            {
-              artboard->watermark(nullptr);
-            }
-            m_servedSplashShown = true;
-          }
-          m_loaded = true;
-          m_artboard.clear();
-        }
+        loadCompiled(build->riv, [this, build] { showBuild(*build); });
       }
     }
+#ifdef RIVE_PLAYER_COMPILES_AHEAD
+    if (m_compile != nullptr && m_compile->done())
+    {
+      m_compile.reset();
+      std::exchange(m_load, nullptr)();
+    }
+    else if (m_compile != nullptr && !m_loaded)
+    {
+      // An empty frame is never shown, so nothing else paces it.
+      std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+#endif
     m_scene->drainConsole();
     m_scene->draw(window, frame, elapsed);
   }
@@ -697,6 +692,57 @@ private:
     return std::ifstream(rivDirectory(m_rivPath) + "/" + name).good();
   }
 
+  // Loads at once, or when a sandboxed scene's scripts are compiled, as it
+  // holds up drawing until it is playing.
+  void loadCompiled(const std::vector<uint8_t>& riv, std::function<void()> load)
+  {
+#ifdef RIVE_PLAYER_COMPILES_AHEAD
+    if (m_deviceCompile && m_sceneProcess)
+    {
+      m_compile.reset();
+      m_load = std::move(load);
+      m_compile = std::make_unique<rive::cli::ScriptCompile>(riv);
+      return;
+    }
+#endif
+    load();
+  }
+
+  void showBuild(const rive::cli::LiveBuild& build)
+  {
+#ifdef WITH_RIVE_SCRIPTING_WASM
+    // The limits the host played this build under.
+    static const uint32_t metered = ScriptingLimits::get().mainCallBudgetMs;
+    ScriptingLimits limits = ScriptingLimits::get();
+    limits.mainCallBudgetMs = build.unmetered ? 0 : metered;
+    ScriptingLimits::set(limits);
+#endif
+    // The project's main artboard only decides the first scene;
+    // after that a rebuild keeps whatever is showing.
+    std::string prefer = m_artboard;
+    if (prefer.empty() && !m_loaded)
+    {
+      prefer = build.artboard;
+    }
+    // The build's cursor property lands with it, so a rejected
+    // build leaves the old scene's alone.
+    if (m_scene->load(build.riv, "", prefer, &build.cursorProperty))
+    {
+      // Served builds carry the watermark: play it once per launch.
+      if (auto* artboard = m_scene->artboard();
+          artboard != nullptr && artboard->watermark() != nullptr)
+      {
+        if (m_servedSplashShown)
+        {
+          artboard->watermark(nullptr);
+        }
+        m_servedSplashShown = true;
+      }
+      m_loaded = true;
+      m_artboard.clear();
+    }
+  }
+
   std::string m_host = defaultHost();
   std::string m_aotDirectory;
   bool m_sceneProcess = false;
@@ -715,6 +761,10 @@ private:
   rive::cli::CursorController m_cursor{evi::setCursor};
   std::unique_ptr<rive::cli::LiveLinkClient> m_client;
   std::unique_ptr<rive::cli::SceneView> m_scene;
+#ifdef RIVE_PLAYER_COMPILES_AHEAD
+  std::function<void()> m_load;
+  std::unique_ptr<rive::cli::ScriptCompile> m_compile;
+#endif
 };
 
 EVI_APP(RivePlayer);

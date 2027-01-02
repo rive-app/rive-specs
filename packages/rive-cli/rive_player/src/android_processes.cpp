@@ -230,7 +230,8 @@ size_t uncompiledBytes(const std::vector<std::vector<uint8_t>>& modules)
   return size;
 }
 
-// One at a time: each takes a compiler's memory while it runs.
+// One at a time: each takes a compiler's memory while it runs. Those a
+// cancel stopped come back empty.
 static std::vector<TierCompile> compile(
     const std::vector<std::vector<uint8_t>>& modules,
     const std::atomic<bool>* cancel)
@@ -238,6 +239,11 @@ static std::vector<TierCompile> compile(
   std::vector<TierCompile> results;
   for (const std::vector<uint8_t>& module : modules)
   {
+    if (cancel != nullptr && cancel->load())
+    {
+      results.emplace_back();
+      continue;
+    }
     results.push_back(ModuleTierLadder::instance().compileSync(
         wasmModuleKey(module),
         module,
@@ -268,17 +274,35 @@ bool compileModules(
   return true;
 }
 
+ScriptCompile::ScriptCompile(std::vector<uint8_t> riv)
+    : m_thread([this, riv = std::move(riv)] {
+      std::vector<std::vector<uint8_t>> modules;
+      if (scriptModules(riv, modules))
+      {
+        compileModules(modules, &m_cancel);
+      }
+      m_done.store(true);
+    })
+{}
+
+ScriptCompile::~ScriptCompile()
+{
+  m_cancel.store(true);
+  m_thread.join();
+}
+
 #ifdef RIVE_PROCESS_SCENE
 // A sandboxed scene reads no cache, so its file's modules compile in the app
 // first and cross with the file.
 static std::vector<cmd::ProcessScene::CompiledModule> compiledModules(
-    Span<const uint8_t> riv)
+    Span<const uint8_t> riv,
+    const std::atomic<bool>& stopped)
 {
   std::vector<cmd::ProcessScene::CompiledModule> compiled;
   std::vector<std::vector<uint8_t>> modules;
   scriptModules(riv, modules);
-  std::vector<TierCompile> results = compile(modules, nullptr);
-  for (size_t i = 0; i < modules.size(); i++)
+  std::vector<TierCompile> results = compile(modules, &stopped);
+  for (size_t i = 0; i < modules.size() && !stopped.load(); i++)
   {
     std::ifstream artifact(results[i].path, std::ios::binary);
     if (results[i].path.empty() || !artifact)
