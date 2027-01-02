@@ -18,6 +18,7 @@
 #include "../held_keys.hpp"
 #include "../icon_resample.hpp"
 #include "../main_thread_tasks.hpp"
+#include "file_drop_linux.hpp"
 #include "gamepad_linux.h"
 #include "icon_linux.hpp"
 #include "linux_egl.hpp"
@@ -76,6 +77,7 @@ constexpr double kClipboardTimeout = 1.0;
 
 constexpr uintptr_t kOfferUtf8 = 1;
 constexpr uintptr_t kOfferPlain = 2;
+constexpr uintptr_t kOfferFiles = 4;
 
 struct State
 {
@@ -166,6 +168,11 @@ struct State
   std::string ownedText;
   wl_data_offer* offer = nullptr;
   wl_data_offer* dragOffer = nullptr;
+  uint32_t dragSerial = 0;
+  uint32_t dragAction = 0;
+  bool dragAccepted = false;
+  double dragX = 0;
+  double dragY = 0;
   std::string commitText;
   bool commitPending = false;
 
@@ -933,6 +940,41 @@ const wl_seat_listener kSeatListener = {onSeatCapabilities, onSeatName};
 // --------------------------------------------------------------------------
 // Clipboard
 // --------------------------------------------------------------------------
+// Reads what the offer holds, bounded so a stalled source cannot hang the
+// frame. False when it does not all come.
+bool receive(wl_data_offer* offer, const char* mime, std::string& text)
+{
+  int fds[2];
+  if (pipe2(fds, O_CLOEXEC) != 0)
+  {
+    return false;
+  }
+  wl_data_offer_receive(offer, mime, fds[1]);
+  close(fds[1]);
+  wl_display_flush(s.display);
+  bool whole = false;
+  char buffer[4096];
+  double deadline = now() + kClipboardTimeout;
+  for (;;)
+  {
+    int remaining = (int)((deadline - now()) * 1000);
+    pollfd readable = {fds[0], POLLIN, 0};
+    if (remaining <= 0 || poll(&readable, 1, remaining) <= 0)
+    {
+      break;
+    }
+    ssize_t n = read(fds[0], buffer, sizeof(buffer));
+    if (n <= 0)
+    {
+      whole = n == 0;
+      break;
+    }
+    text.append(buffer, (size_t)n);
+  }
+  close(fds[0]);
+  return whole;
+}
+
 void onOfferMime(void*, wl_data_offer* offer, const char* mime)
 {
   uintptr_t flags = (uintptr_t)wl_data_offer_get_user_data(offer);
@@ -940,10 +982,18 @@ void onOfferMime(void*, wl_data_offer* offer, const char* mime)
     flags |= kOfferUtf8;
   else if (strcmp(mime, "text/plain") == 0)
     flags |= kOfferPlain;
+  else if (strcmp(mime, kUriListMime) == 0)
+    flags |= kOfferFiles;
   wl_data_offer_set_user_data(offer, (void*)flags);
 }
 void onOfferSourceActions(void*, wl_data_offer*, uint32_t) {}
-void onOfferAction(void*, wl_data_offer*, uint32_t) {}
+void onOfferAction(void*, wl_data_offer* offer, uint32_t action)
+{
+  if (offer == s.dragOffer)
+  {
+    s.dragAction = action;
+  }
+}
 const wl_data_offer_listener kOfferListener = {
     onOfferMime,
     onOfferSourceActions,
@@ -954,28 +1004,83 @@ void onDataOffer(void*, wl_data_device*, wl_data_offer* offer)
   wl_data_offer_set_user_data(offer, nullptr);
   wl_data_offer_add_listener(offer, &kOfferListener, nullptr);
 }
+bool dragsFiles()
+{
+  return s.app != nullptr && s.dragOffer != nullptr &&
+         ((uintptr_t)wl_data_offer_get_user_data(s.dragOffer) & kOfferFiles) !=
+             0;
+}
+void onDragMotion(void*, wl_data_device*, uint32_t, wl_fixed_t x, wl_fixed_t y)
+{
+  if (!dragsFiles())
+  {
+    return;
+  }
+  s.dragX = wl_fixed_to_double(x);
+  s.dragY = wl_fixed_to_double(y);
+  const bool accepts = s.app->acceptsFileDrop(
+      s.window,
+      (float)s.dragX,
+      (float)s.dragY);
+  s.dragAccepted = accepts;
+  wl_data_offer_accept(
+      s.dragOffer,
+      s.dragSerial,
+      accepts ? kUriListMime : nullptr);
+  if (wl_data_offer_get_version(s.dragOffer) >=
+      WL_DATA_OFFER_SET_ACTIONS_SINCE_VERSION)
+  {
+    uint32_t action = accepts ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY
+                              : WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
+    wl_data_offer_set_actions(s.dragOffer, action, action);
+  }
+}
 void onDragEnter(
     void*,
-    wl_data_device*,
-    uint32_t,
+    wl_data_device* device,
+    uint32_t serial,
     wl_surface*,
-    wl_fixed_t,
-    wl_fixed_t,
+    wl_fixed_t x,
+    wl_fixed_t y,
     wl_data_offer* offer)
 {
-  // Drops are not taken, so the offer only needs freeing.
   s.dragOffer = offer;
+  s.dragSerial = serial;
+  s.dragAction = 0;
+  s.dragAccepted = false;
+  onDragMotion(nullptr, device, 0, x, y);
 }
 void onDragLeave(void*, wl_data_device*)
 {
-  if (s.dragOffer != nullptr)
+  if (dragsFiles())
   {
-    wl_data_offer_destroy(s.dragOffer);
-    s.dragOffer = nullptr;
+    s.app->onFileDragEnd(s.window);
+  }
+  destroy(s.dragOffer, wl_data_offer_destroy);
+}
+void onDragDrop(void*, wl_data_device*)
+{
+  const bool files = dragsFiles();
+  std::string list;
+  // The drop may cross our refusal of where it landed.
+  const bool came = files && s.dragAccepted &&
+                    receive(s.dragOffer, kUriListMime, list);
+  // Finishing a drag that settled on no action is a protocol error.
+  if (came && s.dragAction != 0)
+  {
+    wl_data_offer_finish(s.dragOffer);
+  }
+  destroy(s.dragOffer, wl_data_offer_destroy);
+  if (files)
+  {
+    dropFiles(
+        *s.app,
+        s.window,
+        came ? list : std::string(),
+        (float)s.dragX,
+        (float)s.dragY);
   }
 }
-void onDragMotion(void*, wl_data_device*, uint32_t, wl_fixed_t, wl_fixed_t) {}
-void onDragDrop(void*, wl_data_device*) {}
 void onSelection(void*, wl_data_device*, wl_data_offer* offer)
 {
   if (s.offer != nullptr)
@@ -1570,33 +1675,8 @@ std::string waylandClipboardText()
   {
     return std::string();
   }
-  int fds[2];
-  if (pipe2(fds, O_CLOEXEC) != 0)
-  {
-    return std::string();
-  }
-  wl_data_offer_receive(s.offer, mime, fds[1]);
-  close(fds[1]);
-  wl_display_flush(s.display);
   std::string text;
-  char buffer[4096];
-  double deadline = now() + kClipboardTimeout;
-  for (;;)
-  {
-    int remaining = (int)((deadline - now()) * 1000);
-    pollfd readable = {fds[0], POLLIN, 0};
-    if (remaining <= 0 || poll(&readable, 1, remaining) <= 0)
-    {
-      break;
-    }
-    ssize_t n = read(fds[0], buffer, sizeof(buffer));
-    if (n <= 0)
-    {
-      break;
-    }
-    text.append(buffer, (size_t)n);
-  }
-  close(fds[0]);
+  receive(s.offer, mime, text);
   return text;
 }
 

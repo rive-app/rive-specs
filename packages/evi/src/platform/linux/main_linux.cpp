@@ -21,6 +21,7 @@
 #include <ctime>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <EGL/egl.h>
@@ -246,6 +247,30 @@ public:
   evi::WindowCapabilities capabilities() const override { return {}; }
   evi::Window* createWindow(const evi::WindowDesc&) override { return nullptr; }
   void closeWindow(evi::Window*) override {}
+
+  void activateWindow(evi::Window*) override
+  {
+    XEvent event = {};
+    event.xclient.type = ClientMessage;
+    event.xclient.window = m_window;
+    event.xclient.message_type = XInternAtom(
+        m_display,
+        "_NET_ACTIVE_WINDOW",
+        0);
+    event.xclient.format = 32;
+    // From an application rather than a pager.
+    event.xclient.data.l[0] = 1;
+    event.xclient.data.l[1] = (long)std::exchange(
+        evi::x11Context().dropTime,
+        0);
+    XSendEvent(
+        m_display,
+        DefaultRootWindow(m_display),
+        0,
+        SubstructureRedirectMask | SubstructureNotifyMask,
+        &event);
+    XFlush(m_display);
+  }
 
   void setProcessIcon(const uint8_t* rgba, uint32_t width, uint32_t height)
       override
@@ -708,6 +733,8 @@ static int runX11(
   s_window = window.get();
   app->onCreate(gc.get(), window.get());
 
+  evi::x11AcceptFileDrops();
+
   timespec lastTime;
   clock_gettime(CLOCK_MONOTONIC, &lastTime);
   bool running = true;
@@ -736,7 +763,8 @@ static int runX11(
       {
         continue;
       }
-      if (evi::x11ClipboardHandleEvent(ev))
+      if (evi::x11ClipboardHandleEvent(ev) ||
+          evi::x11FileDropHandleEvent(ev, *s_app, s_window))
       {
         continue;
       }
@@ -925,6 +953,8 @@ static int runX11(
             XUnsetICFocus(xic);
           // Releases while unfocused never arrive.
           heldKeys.releaseAll(s_app, s_window);
+          // Older than what the user does elsewhere from here on.
+          evi::x11Context().dropTime = 0;
           s_app->onWindowFocus(s_window, false);
           break;
         default:

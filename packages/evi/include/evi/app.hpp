@@ -137,8 +137,8 @@ public:
   virtual void onScroll(Window* window, const PointerEvent& event) {}
   /// Trackpad pinch. Currently emitted by the macOS backend.
   virtual void onMagnify(Window* window, const MagnifyEvent& event) {}
-  // Native file drags are opt-in. Coordinates are relative to the window's top
-  // left.
+  // Native file drags are opt-in, on macOS, Linux and Windows. Coordinates are
+  // relative to the window's top left.
   virtual bool acceptsFileDrop(Window* window, float x, float y)
   {
     return false;

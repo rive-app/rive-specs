@@ -22,6 +22,7 @@
 #include "../main_thread_tasks.hpp"
 #include "../../backend/hwnd_util.h"
 #include "cursor_windows.h"
+#include "file_drop_windows.h"
 #include "gamepad_windows.h"
 
 extern bool loadResourcesSync(evi::App* app);
@@ -716,6 +717,14 @@ public:
   evi::WindowCapabilities capabilities() const override { return {}; }
   evi::Window* createWindow(const evi::WindowDesc&) override { return nullptr; }
   void closeWindow(evi::Window*) override {}
+  void activateWindow(evi::Window*) override
+  {
+    if (IsIconic(m_hwnd))
+    {
+      ShowWindow(m_hwnd, SW_RESTORE);
+    }
+    SetForegroundWindow(m_hwnd);
+  }
 
   void setProcessIcon(const uint8_t* rgba, uint32_t width, uint32_t height)
       override
@@ -911,6 +920,11 @@ int main(int argc, const char* argv[])
   s_app = app.get();
   s_window = window.get();
   s_gc = gc.get();
+  // First, as audio the app opens would claim the thread for another COM model.
+  auto fileDrops = std::make_unique<evi::FileDrops>(
+      hwnd,
+      app.get(),
+      window.get());
   app->onCreate(gc.get(), window.get());
 
   // After onCreate so the first delta is a frame rather than the whole
@@ -977,6 +991,7 @@ int main(int argc, const char* argv[])
 
   evi::setMainThreadWaker(nullptr);
   evi::setPointerLock(false);
+  fileDrops.reset();
   // Playback is the thread on the device under deferred, so it goes quiet
   // before the app lets its resources go, and lets the window go after.
   if (auto* presenter = eviPresenter())

@@ -154,6 +154,11 @@ bool readProperty(
     data = nullptr;
   }
   type = actualType;
+  // One written from here on is the next to read.
+  if (type == None)
+  {
+    return true;
+  }
   if (XGetWindowProperty(
           display,
           window,
@@ -246,9 +251,10 @@ bool convertAndWait(
     ::Window window,
     Atom selection,
     Atom target,
-    Atom property)
+    Atom property,
+    Time time)
 {
-  XConvertSelection(display, selection, target, property, window, CurrentTime);
+  XConvertSelection(display, selection, target, property, window, time);
   XEvent event;
   return waitForEvent(
              display,
@@ -261,6 +267,57 @@ bool convertAndWait(
          event.xselection.property != None;
 }
 } // namespace
+
+bool x11ReadSelection(Atom selection, Atom target, Time time, std::string& out)
+{
+  out.clear();
+  const X11Context& x11 = x11Context();
+  const Atoms& a = atoms(x11.display);
+  Atom type = None;
+  if (!convertAndWait(
+          x11.display,
+          x11.window,
+          selection,
+          target,
+          a.property,
+          time) ||
+      !readProperty(x11.display, x11.window, a.property, out, type))
+  {
+    return false;
+  }
+  if (type != a.incr)
+  {
+    return true;
+  }
+  // Large transfers stream through the property, ending on an empty chunk.
+  out.clear();
+  for (;;)
+  {
+    XEvent event;
+    std::string chunk;
+    if (!waitForEvent(
+            x11.display,
+            Match{
+                .type = PropertyNotify,
+                .window = x11.window,
+                .atom = a.property},
+            event) ||
+        !readProperty(x11.display, x11.window, a.property, chunk, type))
+    {
+      return false;
+    }
+    // Told of the announcement itself, which is read already.
+    if (type == None)
+    {
+      continue;
+    }
+    if (chunk.empty())
+    {
+      return true;
+    }
+    out += chunk;
+  }
+}
 
 std::string clipboardText()
 {
@@ -279,53 +336,14 @@ std::string clipboardText()
   {
     return std::string();
   }
-  bool latin1 = false;
-  if (!convertAndWait(display, x11.window, a.clipboard, a.utf8, a.property))
-  {
-    // Older owners speak only STRING.
-    if (!convertAndWait(
-            display,
-            x11.window,
-            a.clipboard,
-            XA_STRING,
-            a.property))
-    {
-      return std::string();
-    }
-    latin1 = true;
-  }
+  // Older owners speak only STRING. What came of a cut off transfer is still
+  // pasted.
   std::string result;
-  Atom type = None;
-  if (!readProperty(display, x11.window, a.property, result, type))
+  bool latin1 = !x11ReadSelection(a.clipboard, a.utf8, CurrentTime, result) &&
+                result.empty();
+  if (latin1)
   {
-    return std::string();
-  }
-  if (type == a.incr)
-  {
-    // Large transfers stream through the property, ending on an empty
-    // chunk.
-    result.clear();
-    for (;;)
-    {
-      XEvent event;
-      if (!waitForEvent(
-              display,
-              Match{
-                  .type = PropertyNotify,
-                  .window = x11.window,
-                  .atom = a.property},
-              event))
-      {
-        break;
-      }
-      std::string chunk;
-      if (!readProperty(display, x11.window, a.property, chunk, type) ||
-          chunk.empty())
-      {
-        break;
-      }
-      result += chunk;
-    }
+    x11ReadSelection(a.clipboard, XA_STRING, CurrentTime, result);
   }
   return latin1 ? latin1ToUtf8(result) : result;
 }

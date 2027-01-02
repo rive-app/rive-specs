@@ -259,10 +259,11 @@ At runtime `loadResourcesSync` reads `resources/<path>`:
 | Windows   | ✅      | ✅           | ✅           | n/a                    | D3D11 + D3D12                                  |
 | Web       | ✅      | ✅           | ❌           | `out/wasm_*/web/`      | WebGL2 on `#canvas`; no threads, so no deferred replay; `loadResourcesSync` still unwired under MEMFS |
 
-On Linux the rive-cli build also produces `out/debug/evi_smoke`, a clear-only
-window that quits after `--frames=N`. It is the quickest check that the
-display path works on a machine; it stays out of CI because the runner's Mesa
-cannot compile the renderer's shaders on a virtual display.
+On Linux and Windows a debug rive-cli build also produces `evi_smoke`, a
+clear-only window that quits after `--frames=N`. It is the quickest check that
+the display path works on a machine. `examples/window_smoke` has tests that
+drag files onto it: `drag_test.py` runs in CI, on X11 and Wayland, and
+`drag_test.ps1` by hand, as it moves the real mouse.
 
 ## Evi app manifest (`evi.yml`)
 
